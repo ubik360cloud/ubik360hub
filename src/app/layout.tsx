@@ -11,7 +11,12 @@ export const metadata: Metadata = {
   applicationName: "Ubik360Hub",
   appleWebApp: { capable: true, title: "Ubik360Hub", statusBarStyle: "default" },
   icons: { icon: "/favicon.png", apple: "/apple-touch-icon.png" },
-  robots: { index: false, follow: false },
+  robots: {
+    index: false,
+    follow: false,
+    nocache: true,
+    googleBot: { index: false, follow: false, noimageindex: true },
+  },
 };
 
 export const viewport: Viewport = {

@@ -19,8 +19,13 @@ A token can read and send for its mailboxes. Revoking it in hPanel cuts the hub 
 
 ## 2. Sign-in
 
-- `npm run hash-password` → `HUB_PASSWORD_HASH`
 - `openssl rand -base64 48` → `HUB_SESSION_SECRET`
+- Sign-in is a code emailed to `HUB_OWNER_EMAIL` (default jose@ubik360.com), sent from
+  the `HUB_LOGIN_MAILBOX` mailbox. Nobody needs to know or share a password.
+- Optional password as well: `npm run hash-password` → `HUB_PASSWORD_HASH`
+
+The hub is private: every response carries `X-Robots-Tag: noindex, nofollow`, every
+page has a robots meta tag, and `/robots.txt` disallows everything.
 
 ## 3. jose@ouner.io
 

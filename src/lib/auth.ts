@@ -3,9 +3,20 @@ import { scryptSync, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 import { SESSION_COOKIE, verifySessionValue } from "./session";
 
-export { SESSION_COOKIE, makeSessionValue, sessionCookieOptions, bearerMatches } from "./session";
+export {
+  SESSION_COOKIE,
+  PENDING_COOKIE,
+  makeSessionValue,
+  makeLoginCode,
+  checkLoginCode,
+  sessionCookieOptions,
+  bearerMatches,
+} from "./session";
 
-// One person signs in, with one password. The password is stored only as a
+export const passwordEnabled = () => Boolean(process.env.HUB_PASSWORD_HASH);
+
+// One person signs in: by a code emailed to their own mailbox, or by an optional
+// password. The password is stored only as a
 // scrypt hash (HUB_PASSWORD_HASH = "scrypt$<salt b64>$<hash b64>"), and the
 // session is a signed cookie that lasts 60 days so the iPhone app stays open.
 

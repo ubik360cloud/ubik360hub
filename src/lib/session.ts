@@ -1,5 +1,5 @@
 // Signed session cookie and token checks. No Next.js imports, so the proxy can use it too.
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 export const SESSION_COOKIE = "hub_session";
 const SESSION_DAYS = 60;
@@ -33,8 +33,42 @@ export function verifySessionValue(value: string | undefined): boolean {
     return false;
   }
   if (sig.length !== good.length || !timingSafeEqual(Buffer.from(sig), Buffer.from(good))) return false;
-  const exp = Number(payload.split(".")[1]);
+  const [version, expText] = payload.split(".");
+  if (version !== "v1") return false;
+  const exp = Number(expText);
   return Number.isFinite(exp) && exp > Date.now();
+}
+
+// --- Sign-in codes ------------------------------------------------------------
+// The hub emails an 8-character code to the owner's own mailbox. The browser that
+// asked keeps a short-lived cookie with a random nonce; the code is an HMAC of that
+// nonce, so nothing is stored on the server and only someone who can read the
+// owner's mail can finish the sign-in. 40 bits and 10 minutes make guessing hopeless.
+export const PENDING_COOKIE = "hub_login_pending";
+const CODE_MINUTES = 10;
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // no 0/O, 1/I
+
+function codeFor(nonce: string, exp: number): string {
+  const mac = createHmac("sha256", secret()).update(`code.${nonce}.${exp}`).digest();
+  let out = "";
+  for (let i = 0; i < 8; i++) out += ALPHABET[mac[i] % ALPHABET.length];
+  return out;
+}
+
+export function makeLoginCode(): { code: string; pending: string; maxAge: number } {
+  const nonce = randomBytes(16).toString("base64url");
+  const exp = Date.now() + CODE_MINUTES * 60_000;
+  return { code: codeFor(nonce, exp), pending: `${nonce}.${exp}`, maxAge: CODE_MINUTES * 60 };
+}
+
+export function checkLoginCode(pending: string | undefined, typed: string): boolean {
+  if (!pending) return false;
+  const [nonce, expText] = pending.split(".");
+  const exp = Number(expText);
+  if (!nonce || !Number.isFinite(exp) || exp < Date.now()) return false;
+  const want = Buffer.from(codeFor(nonce, exp));
+  const given = Buffer.from(typed.toUpperCase().replace(/[^A-Z0-9]/g, ""));
+  return want.length === given.length && timingSafeEqual(want, given);
 }
 
 export const sessionCookieOptions = {
