@@ -39,7 +39,7 @@ Ouner itself doesn't change.
 
 ## 4. Write with AI
 
-`ANTHROPIC_API_KEY`. The hub calls Claude Haiku 5.5 (`claude-haiku-5-5`) from the server only.
+`EMAIL_UBIK360HUB_ANTHROPIC_KEY` (or `ANTHROPIC_API_KEY`). The hub calls Claude Haiku 5.5 (`claude-haiku-5-5`) from the server only.
 
 ## 5. Push alerts on the iPhone (optional)
 
