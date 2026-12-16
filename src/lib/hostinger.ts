@@ -1,0 +1,189 @@
+import "server-only";
+
+// Thin client for the Hostinger Mail API (https://api.mail.hostinger.com/api/v1).
+// One bearer token per mail order; each token lists the mailboxes it may use on GET /me.
+
+const BASE = "https://api.mail.hostinger.com/api/v1";
+
+export class HostingerError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export type HAddress = { name?: string | null; address: string };
+export type HAttachment = {
+  id: string;
+  contentType: string;
+  sizeBytes: number;
+  inline: boolean;
+  filename: string | null;
+  contentId: string | null;
+};
+export type HMessage = {
+  uid: number;
+  path: string;
+  date: string;
+  flags: string[];
+  unseen: boolean;
+  size: number;
+  subject: string | null;
+  from: HAddress | null;
+  to: HAddress[] | null;
+  cc: HAddress[] | null;
+  bcc: HAddress[] | null;
+  messageId: string | null;
+  inReplyTo: string | null;
+  attachments: HAttachment[] | null;
+};
+export type HFolder = {
+  path: string;
+  name: string;
+  delimiter: string;
+  specialUse: string | null;
+  messageCount: number;
+  unreadCount: number;
+};
+export type HPagination = { page: number; perPage: number; total: number; totalPages: number };
+
+async function call<T>(
+  token: string,
+  path: string,
+  init: RequestInit & { raw?: boolean } = {},
+): Promise<T> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const res = await fetch(`${BASE}${path}`, {
+      ...init,
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: init.raw ? "*/*" : "application/json",
+        ...(init.body ? { "Content-Type": "application/json" } : {}),
+        ...init.headers,
+      },
+      cache: "no-store",
+    });
+    if (res.status === 429 && attempt < 2) {
+      const wait = Math.min(Number(res.headers.get("retry-after") || "1"), 5);
+      await new Promise((r) => setTimeout(r, wait * 1000));
+      continue;
+    }
+    if (!res.ok) {
+      let code = "ERR_HTTP";
+      let message = `Hostinger Mail API ${res.status}`;
+      try {
+        const body = await res.json();
+        code = body.code || code;
+        message = body.error || message;
+      } catch {}
+      throw new HostingerError(res.status, code, message);
+    }
+    if (init.raw) return res as unknown as T;
+    if (res.status === 204) return undefined as T;
+    return (await res.json()) as T;
+  }
+  throw new HostingerError(429, "ERR_RATE_LIMITED", "Hostinger Mail API rate limit");
+}
+
+const enc = encodeURIComponent;
+const mb = (id: string) => `/mailboxes/${enc(id)}`;
+const fm = (id: string, folder: string) => `${mb(id)}/folders/${enc(folder)}/messages`;
+
+// Resolve mailbox resource ids per token once per server instance.
+const meCache = new Map<string, Promise<Map<string, string>>>();
+
+export function mailboxIdsFor(token: string): Promise<Map<string, string>> {
+  let p = meCache.get(token);
+  if (!p) {
+    p = call<{ data: { mailboxes: { resourceId: string; address: string }[] } }>(token, "/me")
+      .then((r) => new Map(r.data.mailboxes.map((m) => [m.address.toLowerCase(), m.resourceId])))
+      .catch((e) => {
+        meCache.delete(token);
+        throw e;
+      });
+    meCache.set(token, p);
+  }
+  return p;
+}
+
+export const hostinger = {
+  folders: (t: string, id: string) =>
+    call<{ data: HFolder[] }>(t, `${mb(id)}/folders`).then((r) => r.data),
+
+  list: (t: string, id: string, folder: string, page: number, perPage: number) =>
+    call<{ data: HMessage[]; pagination: HPagination }>(
+      t,
+      `${fm(id, folder)}?page=${page}&perPage=${perPage}&sort=-date`,
+    ),
+
+  search: (
+    t: string,
+    id: string,
+    folder: string,
+    page: number,
+    perPage: number,
+    criteria: Record<string, unknown>,
+  ) =>
+    call<{ data: HMessage[]; pagination: HPagination }>(
+      t,
+      `${fm(id, folder)}/search?page=${page}&perPage=${perPage}&sort=-date`,
+      { method: "POST", body: JSON.stringify(criteria) },
+    ),
+
+  get: (t: string, id: string, folder: string, uid: string) =>
+    call<{ data: HMessage }>(t, `${fm(id, folder)}/${enc(uid)}`).then((r) => r.data),
+
+  text: (t: string, id: string, folder: string, uid: string) =>
+    call<{ data: { text: string | null; html: string | null } }>(
+      t,
+      `${fm(id, folder)}/${enc(uid)}/text`,
+    ).then((r) => r.data),
+
+  attachment: (t: string, id: string, folder: string, uid: string, attachmentId: string) =>
+    call<Response>(t, `${fm(id, folder)}/${enc(uid)}/attachments/${enc(attachmentId)}`, {
+      raw: true,
+    }),
+
+  setFlags: (
+    t: string,
+    id: string,
+    folder: string,
+    uid: string,
+    addFlags: string[],
+    removeFlags: string[],
+  ) =>
+    call(t, `${fm(id, folder)}/${enc(uid)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ addFlags, removeFlags }),
+    }),
+
+  move: (t: string, id: string, folder: string, uid: string, targetFolder: string) =>
+    call(t, `${fm(id, folder)}/${enc(uid)}/move`, {
+      method: "POST",
+      body: JSON.stringify({ targetFolder }),
+    }),
+
+  send: (t: string, id: string, body: Record<string, unknown>) =>
+    call(t, `${mb(id)}/send`, { method: "POST", body: JSON.stringify(body) }),
+
+  webhooks: (t: string, id: string) =>
+    call<{ data: { id: string; name: string; url: string; status: string }[] }>(
+      t,
+      `${mb(id)}/webhooks`,
+    ).then((r) => r.data),
+
+  createWebhook: (t: string, id: string, url: string) =>
+    call<{ data: { id: string; secret: string } }>(t, `${mb(id)}/webhooks`, {
+      method: "POST",
+      body: JSON.stringify({
+        name: "Ubik360Hub new mail",
+        description: "Push alert to the hub when mail arrives",
+        events: ["message.received"],
+        status: "active",
+        url,
+      }),
+    }).then((r) => r.data),
+};
