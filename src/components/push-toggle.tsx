@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { BellIcon } from "./icons";
-import { postJson } from "./ui";
+import { api, postJson } from "./ui";
 
 function b64ToUint8(b64: string): Uint8Array<ArrayBuffer> {
   const pad = "=".repeat((4 - (b64.length % 4)) % 4);
@@ -16,20 +16,23 @@ const isStandalone = () =>
   window.matchMedia("(display-mode: standalone)").matches ||
   (navigator as Navigator & { standalone?: boolean }).standalone === true;
 
-export function PushToggle({ vapidKey }: { vapidKey: string }) {
+type HookStatus = { mailbox: string; ok: boolean; note: string };
+
+export function PushToggle() {
   const [state, setState] = useState<"unknown" | "on" | "off" | "unsupported" | "install" | "busy">("unknown");
   const [error, setError] = useState("");
+  const [note, setNote] = useState("");
 
   useEffect(() => {
     if (!("serviceWorker" in navigator)) return setState("unsupported");
     navigator.serviceWorker.register("/sw.js").catch(() => {});
     if (isIos() && !isStandalone()) return setState("install");
-    if (!("PushManager" in window) || !vapidKey) return setState("unsupported");
+    if (!("PushManager" in window) || !("Notification" in window)) return setState("unsupported");
     navigator.serviceWorker.ready
       .then((r) => r.pushManager.getSubscription())
       .then((s) => setState(s ? "on" : "off"))
       .catch(() => setState("off"));
-  }, [vapidKey]);
+  }, []);
 
   async function turnOn() {
     setState("busy");
@@ -37,9 +40,17 @@ export function PushToggle({ vapidKey }: { vapidKey: string }) {
     try {
       const perm = await Notification.requestPermission();
       if (perm !== "granted") throw new Error("Notifications are blocked for this app.");
+      const { publicKey } = await api<{ publicKey: string }>("/api/push/key");
       const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToUint8(vapidKey) });
-      await postJson("/api/push/subscribe", { subscription: sub.toJSON(), device: navigator.userAgent.slice(0, 80) });
+      const old = await reg.pushManager.getSubscription();
+      if (old) await old.unsubscribe();
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToUint8(publicKey) });
+      const res = await postJson<{ hooks: HookStatus[] }>("/api/push/subscribe", {
+        subscription: sub.toJSON(),
+        device: navigator.userAgent.slice(0, 80),
+      });
+      const missing = res.hooks.filter((h) => !h.ok);
+      setNote(missing.length ? `Not covered yet: ${missing.map((h) => `${h.mailbox} (${h.note})`).join("; ")}` : "");
       setState("on");
     } catch (e) {
       setError((e as Error).message);
@@ -72,6 +83,7 @@ export function PushToggle({ vapidKey }: { vapidKey: string }) {
         {state === "on" ? "Alerts on (tap to turn off)" : "Turn on new-mail alerts"}
       </button>
       {error && <p className="mt-1 text-xs text-brand">{error}</p>}
+      {note && state === "on" && <p className="mt-1 text-xs text-neutral-500">{note}</p>}
     </div>
   );
 }

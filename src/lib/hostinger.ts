@@ -89,6 +89,7 @@ async function call<T>(
 }
 
 const enc = encodeURIComponent;
+export const WEBHOOK_NAME = "Ubik360Hub new mail";
 const mb = (id: string) => `/mailboxes/${enc(id)}`;
 const fm = (id: string, folder: string) => `${mb(id)}/folders/${enc(folder)}/messages`;
 
@@ -170,20 +171,24 @@ export const hostinger = {
     call(t, `${mb(id)}/send`, { method: "POST", body: JSON.stringify(body) }),
 
   webhooks: (t: string, id: string) =>
-    call<{ data: { id: string; name: string; url: string; status: string }[] }>(
+    call<{ data: { id?: string; resourceId?: string; name?: string; url?: string }[] }>(
       t,
       `${mb(id)}/webhooks`,
-    ).then((r) => r.data),
+    ).then((r) => (r.data ?? []).map((w) => ({ id: String(w.id ?? w.resourceId ?? ""), name: w.name ?? "", url: w.url ?? "" }))),
 
+  // The secret Hostinger returns is not kept: the hub checks the key in the URL instead.
   createWebhook: (t: string, id: string, url: string) =>
-    call<{ data: { id: string; secret: string } }>(t, `${mb(id)}/webhooks`, {
+    call(t, `${mb(id)}/webhooks`, {
       method: "POST",
       body: JSON.stringify({
-        name: "Ubik360Hub new mail",
+        name: WEBHOOK_NAME,
         description: "Push alert to the hub when mail arrives",
         events: ["message.received"],
         status: "active",
         url,
       }),
-    }).then((r) => r.data),
+    }).then(() => undefined),
+
+  deleteWebhook: (t: string, id: string, webhookId: string) =>
+    call(t, `${mb(id)}/webhooks/${enc(webhookId)}`, { method: "DELETE" }).then(() => undefined),
 };

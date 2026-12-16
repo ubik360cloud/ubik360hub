@@ -89,3 +89,15 @@ export function bearerMatches(header: string | null, allowed: (string | undefine
     return want.length === given.length && timingSafeEqual(want, given);
   });
 }
+
+/** Per-mailbox key put in the Hostinger webhook URL, so the hub can tell its own webhooks apart. */
+export function hookKey(mailboxKey: string): string {
+  return sign(`hook.v1.${mailboxKey}`).slice(0, 32);
+}
+
+export function hookKeyMatches(mailboxKey: string, given: string | null): boolean {
+  if (!given) return false;
+  const want = Buffer.from(hookKey(mailboxKey));
+  const got = Buffer.from(given);
+  return want.length === got.length && timingSafeEqual(want, got);
+}

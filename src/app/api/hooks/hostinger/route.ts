@@ -1,63 +1,68 @@
 import { NextResponse } from "next/server";
 import { MAILBOXES } from "@/lib/config";
-import { mailboxIdsFor } from "@/lib/hostinger";
+import { hostinger, mailboxIdsFor, type HMessage } from "@/lib/hostinger";
 import { pushToAll } from "@/lib/push";
-import { bearerMatches } from "@/lib/session";
+import { bearerMatches, hookKeyMatches } from "@/lib/session";
 
-// Hostinger calls this when mail arrives (event "message.received"), with the
-// webhook's secret as a bearer token. The hub turns it into a push alert.
-// Only the sender's name and the subject go into the alert, never the body.
+// Hostinger calls this when mail arrives (event "message.received"). The URL carries
+// the mailbox key and a key signed by the hub (see lib/alerts.ts); a webhook secret in
+// HOSTINGER_WEBHOOK_SECRETS is also accepted. Only the sender's name and the subject
+// go into the alert, never the body.
 
+type Addr = { name?: string | null; address?: string } | null;
 type Payload = {
   event?: string;
-  mailboxResourceId?: string;
-  mailbox?: { resourceId?: string; address?: string };
-  data?: {
-    mailboxResourceId?: string;
-    address?: string;
-    folder?: string;
-    message?: { subject?: string | null; from?: { name?: string | null; address?: string } | null };
-    subject?: string | null;
-    from?: { name?: string | null; address?: string } | null;
-  };
+  type?: string;
+  uid?: number | string;
+  data?: { uid?: number | string; folder?: string; subject?: string | null; from?: Addr; message?: { uid?: number | string; subject?: string | null; from?: Addr } };
+  message?: { uid?: number | string; subject?: string | null; from?: Addr };
 };
 
-async function findMailbox(resourceId?: string, address?: string) {
-  if (address) {
-    const m = MAILBOXES.find((x) => x.address === address.toLowerCase());
+async function lookUp(token: string, address: string, uid?: string): Promise<HMessage | null> {
+  const id = (await mailboxIdsFor(token)).get(address);
+  if (!id) return null;
+  if (uid) {
+    const m = await hostinger.get(token, id, "INBOX", uid).catch(() => null);
     if (m) return m;
   }
-  if (!resourceId) return undefined;
-  for (const m of MAILBOXES) {
-    if (m.source.kind !== "hostinger") continue;
-    const token = process.env[m.source.tokenEnv];
-    if (!token) continue;
-    const ids = await mailboxIdsFor(token).catch(() => null);
-    if (ids?.get(m.address) === resourceId) return m;
-  }
-  return undefined;
+  const latest = await hostinger.list(token, id, "INBOX", 1, 1).catch(() => null);
+  return latest?.data[0] ?? null;
 }
 
 export async function POST(request: Request) {
+  const url = new URL(request.url);
+  const mailbox = MAILBOXES.find((m) => m.key === url.searchParams.get("m"));
+  const byUrl = mailbox ? hookKeyMatches(mailbox.key, url.searchParams.get("k")) : false;
   const secrets = (process.env.HOSTINGER_WEBHOOK_SECRETS ?? "").split(",").map((s) => s.trim());
-  if (!bearerMatches(request.headers.get("authorization"), secrets)) {
+  if (!byUrl && !bearerMatches(request.headers.get("authorization"), secrets)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   const body = (await request.json().catch(() => ({}))) as Payload;
-  if (body.event && body.event !== "message.received") return NextResponse.json({ ok: true });
-  const d = body.data ?? {};
-  const mailbox = await findMailbox(
-    d.mailboxResourceId ?? body.mailboxResourceId ?? body.mailbox?.resourceId,
-    d.address ?? body.mailbox?.address,
-  );
-  const msg = d.message ?? d;
-  const sender = msg.from?.name || msg.from?.address || "Someone";
-  const subject = (msg.subject ?? "").slice(0, 120) || "New message";
+  const event = body.event ?? body.type;
+  if (event && event !== "message.received") return NextResponse.json({ ok: true });
+
+  const inPayload = body.data?.message ?? body.message ?? body.data ?? {};
+  let subject = inPayload.subject ?? null;
+  let from = inPayload.from ?? null;
+  const uidRaw = inPayload.uid ?? body.data?.uid ?? body.uid;
+  const uid = uidRaw === undefined ? undefined : String(uidRaw);
+
+  // Read the message from the Mail API when the payload doesn't say who sent it.
+  if (mailbox?.source.kind === "hostinger" && (!subject || !from)) {
+    const token = process.env[mailbox.source.tokenEnv];
+    const m = token ? await lookUp(token, mailbox.address, uid).catch(() => null) : null;
+    if (m) {
+      subject = subject ?? m.subject;
+      from = from ?? m.from;
+    }
+  }
+
+  const sender = from?.name || from?.address || "New mail";
   await pushToAll({
     title: `${sender} · ${mailbox?.label ?? "Mail"}`,
-    body: subject,
+    body: (subject ?? "").slice(0, 120) || "(no subject)",
     url: mailbox ? `/mail?mailbox=${mailbox.key}` : "/mail",
-    tag: mailbox?.key,
+    tag: mailbox ? `${mailbox.key}-${uid ?? Date.now()}` : undefined,
   });
   return NextResponse.json({ ok: true });
 }

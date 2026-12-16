@@ -41,15 +41,21 @@ Ouner itself doesn't change.
 
 `EMAIL_UBIK360HUB_ANTHROPIC_KEY` (or `ANTHROPIC_API_KEY`). The hub calls Claude Haiku 5.5 (`claude-haiku-5-5`) from the server only.
 
-## 5. Push alerts on the iPhone (optional)
+## 5. New-mail alerts on the iPhone
 
-1. Create a small Supabase project for the hub and run `supabase/migrations/20261216000000_hub_init.sql`.
-   Set `HUB_SUPABASE_URL` and `HUB_SUPABASE_SECRET_KEY`. (It also stores flags for jose@ouner.io.)
-2. `npx web-push generate-vapid-keys` → `NEXT_PUBLIC_VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`.
-3. After deploy: `HUB_URL=https://hub.ubik360.com node --env-file=.env.local scripts/setup-webhooks.mjs`
-   and put the printed secrets in `HOSTINGER_WEBHOOK_SECRETS`.
-4. On the iPhone: open the hub in Safari → Share → Add to Home Screen → open it from the
-   Home Screen → menu → Turn on new-mail alerts.
+1. In Vercel: the ubik360hub project → Storage → Create → Blob, access **Private**, and connect it
+   to the project. Vercel adds `BLOB_READ_WRITE_TOKEN` by itself. Redeploy.
+2. On the iPhone: open the hub in Safari → Share → Add to Home Screen → open it from the
+   Home Screen icon → menu → **Turn on new-mail alerts** → Allow.
+
+Turning alerts on does the rest: the hub makes its own push key pair (kept in the private Blob
+store), saves the phone, creates one Hostinger "message.received" webhook per tracked mailbox
+with the Mail API keys it already has, and sends a test alert. The webhook URL carries a key
+signed with `HUB_SESSION_SECRET`, so no webhook secret has to be copied anywhere.
+
+Optional: set `NEXT_PUBLIC_VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` to use your own key pair,
+or `HUB_SUPABASE_URL` / `HUB_SUPABASE_SECRET_KEY` to keep phones in the hub database instead.
+jose@ouner.io has no alerts yet (it isn't on Hostinger).
 
 Without push, the hub refreshes when it's opened and every two minutes while open.
 

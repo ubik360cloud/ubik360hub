@@ -20,11 +20,9 @@ const FOLDERS: { role: FolderRole; label: string }[] = [
 export function MailApp({
   mailboxes: initial,
   startMailbox,
-  vapidKey,
 }: {
   mailboxes: MailboxLite[];
   startMailbox: string;
-  vapidKey: string;
 }) {
   const [boxes, setBoxes] = useState<MailboxState[]>(initial);
   const [view, setView] = useState<View>({ mailbox: startMailbox, folder: "inbox", filter: "all", q: "" });
@@ -172,7 +170,7 @@ export function MailApp({
         ))}
       </div>
       <div className="mt-auto space-y-1">
-        <PushToggle vapidKey={vapidKey} />
+        <PushToggle />
         <form action="/api/logout" method="post" className="px-3">
           <button className="w-full rounded-md px-2 py-1.5 text-left text-sm text-neutral-500 hover:bg-black/5">Sign out</button>
         </form>
