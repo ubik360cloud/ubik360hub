@@ -60,7 +60,14 @@ export function Composer({
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
-  const [ai, setAi] = useState({ open: false, instruction: "", tone: "friendly" as "friendly" | "formal" | "short", busy: false });
+  const [ai, setAi] = useState({
+    open: false,
+    instruction: "",
+    tone: "friendly" as "friendly" | "formal" | "short",
+    busy: false,
+    /** How many messages of the conversation the last draft was written from. */
+    read: 0,
+  });
   const nonce = useRef(crypto.randomUUID());
   const fileInput = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
@@ -74,22 +81,23 @@ export function Composer({
     setFiles((prev) => [...prev, ...Array.from(list)]);
   }
 
-  async function writeWithAi() {
+  async function writeWithAi(opts?: { suggest?: boolean }) {
     setAi((a) => ({ ...a, busy: true }));
     setError("");
     try {
       // Only what Jose typed above the quoted part counts as his draft.
       const own = text.split(/\n\nOn .+ wrote:\n|\n\n---------- Forwarded message/)[0];
       const rest = text.slice(own.length);
-      const res = await postJson<{ text: string }>("/api/ai/write", {
-        instruction: ai.instruction,
-        draft: own,
+      const res = await postJson<{ text: string; threadSize: number }>("/api/ai/write", {
+        instruction: opts?.suggest ? "" : ai.instruction,
+        draft: opts?.suggest ? "" : own,
         mailbox,
-        replyTo: isReply || init.kind === "forward" ? (init as { detail: MessageDetail }).detail.id : undefined,
+        replyTo: isReply ? (init as { detail: MessageDetail }).detail.id : undefined,
+        forwardOf: init.kind === "forward" ? init.detail.id : undefined,
         tone: ai.tone,
       });
       setText(res.text + rest);
-      setAi((a) => ({ ...a, busy: false, open: false }));
+      setAi((a) => ({ ...a, busy: false, open: false, read: res.threadSize }));
       textRef.current?.focus();
     } catch (e) {
       setError((e as Error).message);
@@ -185,11 +193,20 @@ export function Composer({
         </div>
 
         <div className="flex items-center gap-2 px-4 py-2">
+          {isReply && (
+            <button
+              onClick={() => writeWithAi({ suggest: true })}
+              disabled={ai.busy}
+              className="flex min-h-9 items-center gap-1.5 rounded-full bg-brand px-3 py-1 text-sm font-medium text-white disabled:opacity-60"
+            >
+              <SparkIcon className="h-4 w-4" /> {ai.busy ? "Reading the thread…" : "Suggest a reply"}
+            </button>
+          )}
           <button
             onClick={() => setAi((a) => ({ ...a, open: !a.open }))}
-            className="flex items-center gap-1.5 rounded-full bg-brand/10 px-3 py-1 text-sm font-medium text-brand hover:bg-brand/15"
+            className="flex min-h-9 items-center gap-1.5 rounded-full bg-brand/10 px-3 py-1 text-sm font-medium text-brand hover:bg-brand/15"
           >
-            <SparkIcon className="h-4 w-4" /> Write with AI
+            <SparkIcon className="h-4 w-4" /> {isReply ? "Guide AI" : "Write with AI"}
           </button>
           <button
             onClick={() => fileInput.current?.click()}
@@ -220,12 +237,19 @@ export function Composer({
                 </button>
               ))}
               <div className="flex-1" />
-              <button onClick={writeWithAi} disabled={ai.busy} className="btn-primary text-xs">
+              <button onClick={() => writeWithAi()} disabled={ai.busy} className="btn-primary text-xs">
                 {ai.busy ? "Writing…" : text.trim() && !text.startsWith("\n") ? "Improve draft" : "Write it"}
               </button>
             </div>
             <p className="mt-1.5 text-[11px] text-neutral-500">Claude Haiku writes a draft here. Nothing is sent until you tap Send.</p>
           </div>
+        )}
+
+        {ai.read > 0 && !ai.open && (
+          <p className="mx-4 mb-2 text-[11px] text-neutral-500">
+            Drafted from {ai.read === 1 ? "the message you're answering" : `${ai.read} messages in this conversation`}
+            {from && from.unit === "360 Print Studio" ? ", signed as Manny Torres" : ""}. Edit it before you send.
+          </p>
         )}
 
         {files.length > 0 && (

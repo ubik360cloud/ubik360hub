@@ -1,5 +1,5 @@
 import "server-only";
-import { MAILBOXES, aliasesHit, isConfigured, mailboxByKey, type MailboxConfig } from "./config";
+import { MAILBOXES, aliasesHit, isConfigured, mailboxByKey, senderFor, usesPenName, type MailboxConfig } from "./config";
 import { hostinger, mailboxIdsFor, type HFolder, type HMessage } from "./hostinger";
 import { ounerSource } from "./ouner-source";
 import type {
@@ -258,7 +258,8 @@ export async function sendMessage(msg: OutgoingMessage, idempotencyKey: string) 
     to: msg.to.map((a) => a.address),
     cc: msg.cc.map((a) => a.address),
     bcc: msg.bcc.map((a) => a.address),
-    displayName: process.env.HUB_DISPLAY_NAME || "Jose Villegas",
+    // 360 Print Studio mail always goes out as Manny Torres; HUB_DISPLAY_NAME can't change that.
+    displayName: usesPenName(m) ? senderFor(m).name : process.env.HUB_DISPLAY_NAME || senderFor(m).name,
     subject: msg.subject,
     text: msg.text,
     html: msg.html,
@@ -272,4 +273,99 @@ export async function sendMessage(msg: OutgoingMessage, idempotencyKey: string) 
     forwardOf: msg.forwardOf ? { uid: Number(msg.forwardOf.uid), folder: msg.forwardOf.folder } : undefined,
   });
   folderCache.delete(m.key);
+}
+
+// ---------- Conversation reading for Write with AI ----------
+
+export type ThreadEntry = { from: string; date: string; mine: boolean; text: string };
+
+const SUBJECT_PREFIX = /^\s*((re|fwd?|fw|aw|rv|res|tr)\s*(\[\d+\])?\s*:\s*)+/i;
+
+export function baseSubject(subject: string): string {
+  return subject.replace(SUBJECT_PREFIX, "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+/** Plain text of a body, without the quoted history that each reply carries along. */
+export function freshText(body: MessageBody): string {
+  let t = body.text ?? (body.html ?? "")
+    .replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<br\s*\/?>|<\/p>|<\/div>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&");
+  const cut = t.search(
+    /\n\s*(On .{4,200}wrote:|El .{4,200}escribi[oó]:|-{2,}\s*(Original Message|Mensaje original|Forwarded message)\s*-{2,}|From: .+\n\s*(Sent|Date|Enviado|Fecha):)/i,
+  );
+  if (cut > 0) t = t.slice(0, cut);
+  return t
+    .split("\n")
+    .filter((l) => !/^\s*>/.test(l))
+    .join("\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/**
+ * The conversation a message belongs to, oldest first, ending with that message.
+ * Looks in the inbox and the Sent folder for mail with the same subject that
+ * involves the same other person. If anything goes wrong it falls back to the one message.
+ */
+export async function getThread(key: string, folder: string, uid: string, max = 8): Promise<ThreadEntry[]> {
+  const m = mustGet(key);
+  const own = m.address.toLowerCase();
+  const { detail, body } = await getMessage(key, folder, uid);
+  const show = (a: Address) => (a.name ? `${a.name} <${a.address}>` : a.address);
+  const isMine = (a: Address) => a.address.toLowerCase() === own;
+  const current: ThreadEntry = { from: show(detail.from), date: detail.date, mine: isMine(detail.from), text: freshText(body) };
+  const base = baseSubject(detail.subject);
+  if (m.source.kind !== "hostinger" || base.length < 3 || base === "(no subject)") return [current];
+
+  const others = new Set(
+    [detail.from, ...detail.to, ...detail.cc].map((a) => a.address.toLowerCase()).filter((a) => a && a !== own),
+  );
+  try {
+    const { token, id } = await hctx(m);
+    const paths = ["INBOX", await folderPath(m, "sent")].filter((p): p is string => Boolean(p));
+    const query = detail.subject.replace(SUBJECT_PREFIX, "").trim().slice(0, 120);
+    const found = await Promise.all(
+      paths.map((p) =>
+        hostinger
+          .search(token, id, p, 1, 30, { text: query })
+          .then((r) => r.data.map((h) => ({ path: p, h })))
+          .catch(() => [] as { path: string; h: HMessage }[]),
+      ),
+    );
+    const seen = new Set<string>([`${folder}:${uid}`]);
+    const related = found
+      .flat()
+      .filter(({ path, h }) => {
+        const k = `${path}:${h.uid}`;
+        if (seen.has(k)) return false;
+        seen.add(k);
+        if (baseSubject(h.subject ?? "") !== base) return false;
+        if (Date.parse(h.date) > Date.parse(detail.date)) return false;
+        const people = [h.from, ...(h.to ?? []), ...(h.cc ?? [])]
+          .filter(Boolean)
+          .map((a) => (a as { address: string }).address.toLowerCase());
+        return people.some((a) => others.has(a));
+      })
+      .sort((a, b) => Date.parse(b.h.date) - Date.parse(a.h.date))
+      .slice(0, max - 1);
+    const earlier = await Promise.all(
+      related.map(async ({ path, h }) => {
+        const b = await hostinger.text(token, id, path, String(h.uid)).catch(() => ({ text: null, html: null }));
+        const from = addr(h.from);
+        return {
+          from: show(from),
+          date: h.date,
+          mine: isMine(from),
+          text: freshText({ text: b.text ?? undefined, html: b.html ?? undefined }),
+        };
+      }),
+    );
+    return [...earlier.reverse(), current];
+  } catch {
+    return [current];
+  }
 }

@@ -17,6 +17,28 @@ export type MailboxConfig = {
   source: MailboxSource;
 };
 
+/**
+ * Who the mail is from, per business unit. On 360 Print Studio Jose writes as
+ * Manny Torres (his rule): his real name never goes out from those mailboxes,
+ * not in the From line, not in a sign-off, not in an AI draft.
+ */
+export type Sender = { name: string; firstName: string; business: string };
+
+const SENDERS: Record<BusinessUnit, Sender> = {
+  Ubik360: { name: "Jose Villegas", firstName: "Jose", business: "Ubik360" },
+  Ouner: { name: "Jose Villegas", firstName: "Jose", business: "Ouner" },
+  "360 Print Studio": { name: "Manny Torres", firstName: "Manny", business: "360 Print Studio" },
+};
+
+export function senderFor(m: Pick<MailboxConfig, "unit">): Sender {
+  return SENDERS[m.unit];
+}
+
+/** True where Jose's real name must never appear. */
+export function usesPenName(m: Pick<MailboxConfig, "unit">): boolean {
+  return m.unit === "360 Print Studio";
+}
+
 export const MAILBOXES: MailboxConfig[] = [
   {
     key: "jose-ubik",
