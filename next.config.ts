@@ -7,6 +7,15 @@ const nextConfig: NextConfig = {
     // Attachments travel in the send form. Vercel caps a request body at 4.5 MB, so stay under it.
     serverActions: { bodySizeLimit: "4mb" },
   },
+  // OAuth discovery for the Claude connector. Clients may add the resource path after the name.
+  async rewrites() {
+    return [
+      { source: "/.well-known/oauth-authorization-server", destination: "/api/oauth/metadata" },
+      { source: "/.well-known/oauth-authorization-server/:path*", destination: "/api/oauth/metadata" },
+      { source: "/.well-known/oauth-protected-resource", destination: "/api/oauth/resource" },
+      { source: "/.well-known/oauth-protected-resource/:path*", destination: "/api/oauth/resource" },
+    ];
+  },
   async headers() {
     return [
       {
