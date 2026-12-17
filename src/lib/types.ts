@@ -73,6 +73,8 @@ export type OutgoingMessage = {
 
 export type ListQuery = {
   folder?: FolderRole;
+  /** A folder's own path (e.g. a folder made for invoices); wins over folder. Hostinger mailboxes only. */
+  folderPath?: string;
   page?: number;
   perPage?: number;
   unreadOnly?: boolean;

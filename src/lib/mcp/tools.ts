@@ -1,13 +1,27 @@
 import "server-only";
 import { MAILBOXES, isConfigured, mailboxByKey, senderFor, usesPenName, type BusinessUnit } from "../config";
 import { hostinger, mailboxIdsFor } from "../hostinger";
-import { freshText, getMessage, getThread, listMessages, mailboxStatuses, sendMessage } from "../mail";
+import {
+  actOnMany,
+  createFolder,
+  deleteFromTrash,
+  findFolder,
+  freshText,
+  getMessage,
+  getThread,
+  listFolders,
+  listMessages,
+  mailboxStatuses,
+  moveToFolder,
+  sendMessage,
+} from "../mail";
 import type { Address, FolderRole, MessageSummary } from "../types";
 import { parseId } from "../types";
 
 // The tools Claude gets through the connector. Reading never marks mail as read.
-// Sending is limited to replying and new mail from the hub's own mailboxes: no delete,
-// move, archive or flag tools. Claude asks Jose before each send; the hub only carries it out.
+// Claude can reply, send, make folders, move mail between folders, mark it read or unread,
+// and delete it. Deleting moves mail to Trash; only mail already in Trash can be deleted for
+// good. Claude asks Jose before each send and each delete; the hub only carries them out.
 
 type Json = Record<string, unknown>;
 export type ToolResult = { content: { type: "text"; text: string }[]; isError?: boolean; structuredContent?: Json };
@@ -17,6 +31,9 @@ const mailboxKeys = MAILBOXES.map((m) => m.key);
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const SEND = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+const ORGANIZE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const DELETE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
+const ids = { type: "array", items: { type: "string" }, minItems: 1, maxItems: 500, description: "Message ids from search_messages." };
 
 export const TOOLS = [
   {
@@ -36,7 +53,11 @@ export const TOOLS = [
       type: "object",
       properties: {
         mailboxes: { type: "array", items: { type: "string", enum: mailboxKeys }, description: "Mailbox keys from list_mailboxes. Default: all." },
-        folder: { type: "string", enum: ["inbox", "sent", "archive", "junk"], default: "inbox" },
+        folder: {
+          type: "string",
+          default: "inbox",
+          description: "inbox, sent, archive, junk, trash, or the name or path of any folder from list_folders.",
+        },
         since: { type: "string", description: "Only mail received on or after this day, YYYY-MM-DD." },
         unread_only: { type: "boolean", default: false },
         flagged_only: { type: "boolean", default: false },
@@ -102,6 +123,74 @@ export const TOOLS = [
       additionalProperties: false,
     },
     annotations: SEND,
+  },
+  {
+    name: "list_folders",
+    title: "List folders",
+    description: "The folders of one mailbox, with path, name, role (inbox, sent, archive, trash, junk, drafts) and message counts.",
+    inputSchema: {
+      type: "object",
+      properties: { mailbox: { type: "string", enum: mailboxKeys } },
+      required: ["mailbox"],
+      additionalProperties: false,
+    },
+    annotations: READ,
+  },
+  {
+    name: "create_folder",
+    title: "Create a folder",
+    description: "Makes a folder in one mailbox, such as one for a supplier's invoices. If a folder with that name exists, returns it. jose@ouner.io can't have folders of its own.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        mailbox: { type: "string", enum: mailboxKeys },
+        name: { type: "string", minLength: 1, maxLength: 100 },
+      },
+      required: ["mailbox", "name"],
+      additionalProperties: false,
+    },
+    annotations: ORGANIZE,
+  },
+  {
+    name: "move_messages",
+    title: "Move messages to a folder",
+    description:
+      "Moves messages into a folder of their own mailbox: inbox, archive, or a folder from list_folders or create_folder, by name or path. Moved messages get new ids, so search again before acting on them. Use delete_messages to send mail to Trash. Before moving many at once, tell the owner how many and where.",
+    inputSchema: {
+      type: "object",
+      properties: { ids, to_folder: { type: "string", description: "inbox, archive, or a folder name or path." } },
+      required: ["ids", "to_folder"],
+      additionalProperties: false,
+    },
+    annotations: ORGANIZE,
+  },
+  {
+    name: "mark_messages",
+    title: "Mark read, unread or flagged",
+    description: "Marks messages read or unread, and flags or unflags them.",
+    inputSchema: {
+      type: "object",
+      properties: { ids, read: { type: "boolean" }, flagged: { type: "boolean" } },
+      required: ["ids"],
+      additionalProperties: false,
+    },
+    annotations: ORGANIZE,
+  },
+  {
+    name: "delete_messages",
+    title: "Delete messages",
+    description:
+      "Moves messages to their mailbox's Trash, where they can still be restored with move_messages (to_folder inbox). With permanent, deletes messages that are already in Trash for good; that can't be undone. On jose@ouner.io, deleting archives the conversation. Only call this after the owner has approved which messages go.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        ids,
+        permanent: { type: "boolean", default: false, description: "Only for messages already in Trash. Can't be undone." },
+      },
+      required: ["ids"],
+      additionalProperties: false,
+    },
+    annotations: DELETE,
   },
 ];
 
@@ -189,6 +278,28 @@ function ref(id: unknown) {
   return r;
 }
 
+/** Message ids grouped by mailbox and folder, so each group is one bulk call. */
+function groups(v: unknown): Map<string, { mailbox: string; folder: string; uids: string[] }> {
+  const all = list(v);
+  if (all.length === 0) throw new Error("Give at least one message id.");
+  if (all.length > 500) throw new Error("At most 500 messages at a time.");
+  const out = new Map<string, { mailbox: string; folder: string; uids: string[] }>();
+  for (const id of all) {
+    const r = ref(id);
+    const k = `${r.mailbox}\u0000${r.folder}`;
+    const g = out.get(k) ?? { mailbox: r.mailbox, folder: r.folder, uids: [] };
+    if (!g.uids.includes(r.uid)) g.uids.push(r.uid);
+    out.set(k, g);
+  }
+  return out;
+}
+
+type Failed = { id: string; error: string };
+function tally(done: number, failed: Failed[], extra: Json = {}): ToolResult {
+  const data = { done, failed, ...extra };
+  return failed.length && done === 0 ? { ...ok(data), isError: true } : ok(data);
+}
+
 export async function callTool(name: string, args: Json): Promise<ToolResult> {
   try {
     switch (name) {
@@ -209,13 +320,29 @@ export async function callTool(name: string, args: Json): Promise<ToolResult> {
       }
 
       case "search_messages": {
-        const folder = (["inbox", "sent", "archive", "junk"].includes(String(args.folder)) ? args.folder : "inbox") as FolderRole;
+        const wanted = (str(args.folder, 200) ?? "inbox").trim() || "inbox";
+        const roles = ["inbox", "sent", "archive", "junk", "trash"];
+        const folder = (roles.includes(wanted.toLowerCase()) ? wanted.toLowerCase() : "inbox") as FolderRole;
         const since = /^\d{4}-\d{2}-\d{2}$/.test(String(args.since ?? "")) ? String(args.since) : undefined;
         const chosen = list(args.mailboxes).filter((k) => mailboxKeys.includes(k));
         const perPage = Math.min(Math.max(Number(args.per_page) || 25, 1), 50);
+        let folderPath: string | undefined;
+        let targets = chosen.length ? chosen : undefined;
+        if (!roles.includes(wanted.toLowerCase())) {
+          // A folder of the mailbox's own (e.g. one made for invoices): search only mailboxes that have it.
+          const keys = chosen.length ? chosen : mailboxKeys;
+          const found = await Promise.all(keys.map(async (k) => ({ k, f: await findFolder(k, wanted).catch(() => undefined) })));
+          const hits = found.filter((x) => x.f);
+          if (hits.length === 0) return err(`No mailbox has a folder called "${wanted}". See list_folders.`);
+          const paths = new Set(hits.map((x) => x.f!.path));
+          if (paths.size > 1) return err(`"${wanted}" has different paths in different mailboxes; search one mailbox at a time.`);
+          folderPath = [...paths][0];
+          targets = hits.map((x) => x.k);
+        }
         const res = await listMessages({
-          mailboxes: chosen.length ? chosen : undefined,
+          mailboxes: targets,
           folder,
+          folderPath,
           since,
           page: Math.max(Number(args.page) || 1, 1),
           perPage,
@@ -297,6 +424,79 @@ export async function callTool(name: string, args: Json): Promise<ToolResult> {
         if (problem) return err(problem);
         await sendMessage({ mailbox: key, to, cc, bcc, subject, text, attachments: [] }, `mcp-send/${crypto.randomUUID()}`);
         return ok({ sent: true, from: m.address, as: senderFor(m).name, to: to.map(show), cc: cc.map(show), bcc: bcc.map(show), subject });
+      }
+
+      case "list_folders": {
+        const key = String(args.mailbox ?? "");
+        const m = mailboxByKey(key);
+        if (!m) return err("Pick mailbox from list_mailboxes.");
+        const folders = await listFolders(key);
+        return ok({
+          mailbox: key,
+          address: m.address,
+          folders: folders.map((f) => ({ path: f.path, name: f.name, role: f.role ?? null, total: f.total, unread: f.unread })),
+        });
+      }
+
+      case "create_folder": {
+        const key = String(args.mailbox ?? "");
+        const m = mailboxByKey(key);
+        if (!m) return err("Pick mailbox from list_mailboxes.");
+        const { folder, created } = await createFolder(key, String(args.name ?? ""));
+        return ok({ mailbox: key, created, folder: { path: folder.path, name: folder.name } });
+      }
+
+      case "move_messages": {
+        const to = (str(args.to_folder, 200) ?? "").trim();
+        if (!to) return err("Say which folder to move to.");
+        if (to.toLowerCase() === "trash") return err("Use delete_messages to move mail to Trash.");
+        let done = 0;
+        const failed: Failed[] = [];
+        const moved: { mailbox: string; to: string; count: number }[] = [];
+        for (const g of groups(args.ids).values()) {
+          const target = await findFolder(g.mailbox, to);
+          if (!target) {
+            for (const uid of g.uids) failed.push({ id: `${g.mailbox}:${encodeURIComponent(g.folder)}:${uid}`, error: `${mailboxByKey(g.mailbox)!.address} has no folder "${to}".` });
+            continue;
+          }
+          if (target.role === "trash") return err("Use delete_messages to move mail to Trash.");
+          const bad = await moveToFolder(g.mailbox, g.folder, g.uids, target);
+          for (const b of bad) failed.push({ id: `${g.mailbox}:${encodeURIComponent(g.folder)}:${b.uid}`, error: b.error });
+          done += g.uids.length - bad.length;
+          moved.push({ mailbox: g.mailbox, to: target.name, count: g.uids.length - bad.length });
+        }
+        return tally(done, failed, { moved, note: "Moved messages have new ids; search again to act on them." });
+      }
+
+      case "mark_messages": {
+        const change: { seen?: boolean; flagged?: boolean } = {};
+        if (typeof args.read === "boolean") change.seen = args.read;
+        if (typeof args.flagged === "boolean") change.flagged = args.flagged;
+        if (Object.keys(change).length === 0) return err("Say read, flagged or both.");
+        let done = 0;
+        const failed: Failed[] = [];
+        for (const g of groups(args.ids).values()) {
+          const bad = await actOnMany(g.mailbox, g.folder, g.uids, change);
+          for (const b of bad) failed.push({ id: `${g.mailbox}:${encodeURIComponent(g.folder)}:${b.uid}`, error: b.error });
+          done += g.uids.length - bad.length;
+        }
+        return tally(done, failed);
+      }
+
+      case "delete_messages": {
+        const permanent = args.permanent === true;
+        let done = 0;
+        const failed: Failed[] = [];
+        for (const g of groups(args.ids).values()) {
+          const bad = permanent
+            ? await deleteFromTrash(g.mailbox, g.folder, g.uids)
+            : await actOnMany(g.mailbox, g.folder, g.uids, { move: "trash" });
+          for (const b of bad) failed.push({ id: `${g.mailbox}:${encodeURIComponent(g.folder)}:${b.uid}`, error: b.error });
+          done += g.uids.length - bad.length;
+        }
+        return tally(done, failed, {
+          result: permanent ? "Deleted for good." : "Moved to Trash; it can be restored with move_messages to inbox.",
+        });
       }
 
       default:

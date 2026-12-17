@@ -59,9 +59,11 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
             <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-neutral-700">
               <li>Read the mail in your hub mailboxes, without marking it read</li>
               <li>Reply and send mail from them, after you approve each message in Claude</li>
+              <li>Make folders, move mail into them and mark it read or unread</li>
+              <li>Delete mail you ask it to: it goes to Trash first, and only mail already in Trash can be deleted for good</li>
             </ul>
             <p className="mt-3 text-xs text-neutral-500">
-              Mailboxes: {MAILBOXES.map((m) => m.address).join(", ")}. It can&apos;t delete, move or archive mail.
+              Mailboxes: {MAILBOXES.map((m) => m.address).join(", ")}.
             </p>
             <div className="mt-6 flex gap-3">
               <button type="submit" name="decision" value="allow" className="btn-primary flex-1">

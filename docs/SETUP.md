@@ -85,8 +85,11 @@ To connect: Claude → Settings → Connectors → Add custom connector → URL
 `https://hub.ubik360.com/api/mcp` → Connect → sign in to the hub → Allow.
 
 Tools: `list_mailboxes`, `search_messages`, `read_message` (leaves unread mail unread),
-`reply_to_message` (same conversation, from the mailbox it came to) and `send_message`.
-There is no delete, move, archive or flag tool. 360 Print Studio mail goes out as Manny
+`reply_to_message` (same conversation, from the mailbox it came to), `send_message`,
+`list_folders`, `create_folder`, `move_messages` (into any folder of the same mailbox),
+`mark_messages` (read, unread, flagged) and `delete_messages`. Deleting moves mail to Trash;
+`permanent` deletes for good only mail that is already in Trash. jose@ouner.io has only Inbox
+and Archive, so there it can't make folders and deleting archives. 360 Print Studio mail goes out as Manny
 Torres, and the hub refuses a message from those mailboxes that carries Jose's real name.
 
 - Only Claude's callback addresses can sign in (`HUB_MCP_REDIRECT_URIS` adds more).

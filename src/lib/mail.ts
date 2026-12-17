@@ -133,9 +133,12 @@ export async function mailboxStatuses(): Promise<MailboxStatus[]> {
 
 async function listOne(m: MailboxConfig, q: ListQuery, fetchCount: number) {
   const role = q.folder ?? "inbox";
-  if (m.source.kind === "ouner") return ounerSource.list(m.key, { ...q, page: 1, perPage: fetchCount });
+  if (m.source.kind === "ouner") {
+    if (q.folderPath) return { items: [], total: 0 };
+    return ounerSource.list(m.key, { ...q, page: 1, perPage: fetchCount });
+  }
   const { token, id } = await hctx(m);
-  const path = await folderPath(m, role);
+  const path = q.folderPath ?? (await folderPath(m, role));
   if (!path) return { items: [], total: 0 };
   const criteria: Record<string, unknown> = {};
   const flags: string[] = [];
@@ -315,6 +318,90 @@ export async function actOnMany(
       }
     } catch (e) {
       for (const n of chunk) failed.push({ uid: String(n), error: (e as Error).message });
+    }
+  }
+  folderCache.delete(m.key);
+  return failed;
+}
+
+/** Every folder of one mailbox, with its role where it has one. */
+export async function listFolders(key: string): Promise<Folder[]> {
+  const m = mustGet(key);
+  return m.source.kind === "ouner" ? ounerSource.folders() : hostingerFolders(m);
+}
+
+/** Finds a folder by role ("inbox", "archive"...), path or name, case ignored. */
+export async function findFolder(key: string, wanted: string): Promise<Folder | undefined> {
+  const w = wanted.trim().toLowerCase();
+  const folders = await listFolders(key);
+  return (
+    folders.find((f) => f.role === w) ??
+    folders.find((f) => f.path.toLowerCase() === w) ??
+    folders.find((f) => f.name.toLowerCase() === w)
+  );
+}
+
+/** Makes a folder in a Hostinger mailbox. Returns it, or the one that already had that name. */
+export async function createFolder(key: string, name: string): Promise<{ folder: Folder; created: boolean }> {
+  const m = mustGet(key);
+  if (m.source.kind === "ouner") throw new Error(`${m.address} has only Inbox and Archive; it can't have folders of its own.`);
+  const clean = name.trim();
+  if (!clean || clean.length > 100) throw new Error("A folder name needs 1 to 100 characters.");
+  const existing = await findFolder(key, clean);
+  if (existing) return { folder: existing, created: false };
+  const { token, id } = await hctx(m);
+  await hostinger.createFolder(token, id, clean);
+  folderCache.delete(m.key);
+  const made = await findFolder(key, clean);
+  if (!made) throw new Error(`The folder "${clean}" was asked for, but ${m.address} doesn't list it yet.`);
+  return { folder: made, created: true };
+}
+
+/**
+ * Moves messages of one mailbox and folder into another of its folders (any folder, not only
+ * Inbox, Archive or Trash). Returns the UIDs that failed, with why.
+ */
+export async function moveToFolder(
+  key: string,
+  folder: string,
+  uids: string[],
+  target: Folder,
+): Promise<{ uid: string; error: string }[]> {
+  const m = mustGet(key);
+  if (m.source.kind === "ouner") {
+    const role = target.role === "inbox" || target.role === "archive" ? target.role : undefined;
+    if (!role) return uids.map((uid) => ({ uid, error: `${m.address} has only Inbox and Archive.` }));
+    return actOnMany(key, folder, uids, { move: role });
+  }
+  if (target.path === folder) return [];
+  const { token, id } = await hctx(m);
+  const nums = uids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const failed = uids.filter((u) => !nums.includes(Number(u))).map((uid) => ({ uid, error: "Bad message id" }));
+  for (let i = 0; i < nums.length; i += 100) {
+    const chunk = nums.slice(i, i + 100);
+    try {
+      await hostinger.moveMany(token, id, folder, chunk, target.path);
+    } catch (e) {
+      for (const n of chunk) failed.push({ uid: String(n), error: (e as Error).message });
+    }
+  }
+  folderCache.delete(m.key);
+  return failed;
+}
+
+/** Deletes messages for good. Only allowed for messages already in the mailbox's Trash. */
+export async function deleteFromTrash(key: string, folder: string, uids: string[]): Promise<{ uid: string; error: string }[]> {
+  const m = mustGet(key);
+  if (m.source.kind === "ouner") return uids.map((uid) => ({ uid, error: `${m.address} has no Trash; mail there can only be archived.` }));
+  const trash = await folderPath(m, "trash");
+  if (!trash || trash !== folder) return uids.map((uid) => ({ uid, error: "Only mail already in Trash can be deleted for good." }));
+  const { token, id } = await hctx(m);
+  const failed: { uid: string; error: string }[] = [];
+  for (const uid of uids) {
+    try {
+      await hostinger.deleteMessage(token, id, folder, uid);
+    } catch (e) {
+      failed.push({ uid, error: (e as Error).message });
     }
   }
   folderCache.delete(m.key);
