@@ -76,10 +76,11 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
   const plain = data.body.text ?? (data.body.html ?? "").replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ");
   const files = d.attachments.filter((a) => !a.inline || !a.contentId);
 
-  const btn = "flex items-center gap-1.5 rounded-md px-2 py-1.5 text-sm hover:bg-black/5";
+  // 44px tap targets with 24px icons drawn at their own size, so they stay sharp on the iPhone.
+  const btn = "flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-sm text-ink hover:bg-black/5";
   return (
     <div className="flex h-full flex-col bg-white">
-      <div className="flex items-center gap-1 border-b border-line px-2 py-1.5">
+      <div className="flex items-center gap-0.5 border-b border-line px-1 py-1">
         <button onClick={onBack} className={`${btn} md:hidden`} aria-label="Back">
           <BackIcon />
         </button>
@@ -121,7 +122,6 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
           onClick={async () => {
             await act("/api/mail/move", { id, to: "archive" });
             onChanged(id, { removed: true });
-            onBack();
           }}
         >
           <ArchiveIcon />
@@ -132,7 +132,6 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
           onClick={async () => {
             await act("/api/mail/move", { id, to: "trash" });
             onChanged(id, { removed: true });
-            onBack();
           }}
         >
           <TrashIcon />

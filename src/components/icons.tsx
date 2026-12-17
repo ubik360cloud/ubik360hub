@@ -1,11 +1,13 @@
 // Small stroke icons, drawn to match the brand's plain style.
 type P = { className?: string; filled?: boolean };
-const base = (className = "h-5 w-5") => ({
+// Drawn on a 24-unit grid and shown at 24px by default, so lines land on whole pixels.
+const base = (className = "h-6 w-6") => ({
   className,
   viewBox: "0 0 24 24",
   fill: "none",
   stroke: "currentColor",
-  strokeWidth: 1.8,
+  strokeWidth: 2,
+  shapeRendering: "geometricPrecision" as const,
   strokeLinecap: "round" as const,
   strokeLinejoin: "round" as const,
   "aria-hidden": true,
@@ -86,5 +88,20 @@ export const CloseIcon = ({ className }: P) => (
 export const BellIcon = ({ className }: P) => (
   <svg {...base(className)}>
     <path d="M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15zM10 20a2 2 0 0 0 4 0" />
+  </svg>
+);
+export const CheckIcon = ({ className }: P) => (
+  <svg {...base(className)}>
+    <path d="m5 12 5 5 9-10" />
+  </svg>
+);
+export const InboxIcon = ({ className }: P) => (
+  <svg {...base(className)}>
+    <path d="M3 13h5l1.5 3h5l1.5-3h5M5 5h14l2 8v6H3v-6z" />
+  </svg>
+);
+export const MailOpenIcon = ({ className }: P) => (
+  <svg {...base(className)}>
+    <path d="M3 10v9h18v-9l-9-6zM3 10l9 6 9-6" />
   </svg>
 );

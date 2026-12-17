@@ -2,12 +2,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { FolderRole, MessageSummary } from "@/lib/types";
 import { Composer, type ComposeInit } from "./composer";
-import { ClipIcon, FlagIcon, MenuIcon, PencilIcon } from "./icons";
+import { ArchiveIcon, CloseIcon, FlagIcon, InboxIcon, MailDotIcon, MailOpenIcon, MenuIcon, PencilIcon, TrashIcon } from "./icons";
+import { MessageRow } from "./message-row";
 import { MessageView } from "./message-view";
 import { PushToggle } from "./push-toggle";
-import { aliasLabel, api, type MailboxLite, type MailboxState, postJson, shortDate, who } from "./ui";
+import { api, type MailboxLite, type MailboxState, postJson } from "./ui";
 
 type Filter = "all" | "unread" | "flagged";
+type Bulk = "trash" | "archive" | "inbox" | "read" | "unread" | "flag" | "unflag";
 type View = { mailbox: string | "all"; folder: FolderRole; filter: Filter; q: string };
 
 const FOLDERS: { role: FolderRole; label: string }[] = [
@@ -36,6 +38,8 @@ export function MailApp({
   const [menuOpen, setMenuOpen] = useState(false);
   const [toast, setToast] = useState("");
   const [search, setSearch] = useState("");
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(new Set());
   const reqId = useRef(0);
 
   const byKey = useMemo(() => new Map(boxes.map((b) => [b.key, b])), [boxes]);
@@ -98,6 +102,74 @@ export function MailApp({
     setView((v) => ({ ...v, ...patch }));
     setOpenId(null);
     setMenuOpen(false);
+    stopSelecting();
+  }
+
+  function stopSelecting() {
+    setSelecting(false);
+    setSelected(new Set());
+  }
+
+  function toggle(id: string) {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const BULK_DONE: Record<Bulk, string> = {
+    trash: "Moved to Trash",
+    archive: "Archived",
+    inbox: "Moved to Inbox",
+    read: "Marked read",
+    unread: "Marked unread",
+    flag: "Flagged",
+    unflag: "Flag removed",
+  };
+
+  // One action on several messages. The list changes right away and is put back
+  // for any message the server couldn't change.
+  async function bulk(ids: string[], action: Bulk) {
+    if (!ids.length) return;
+    const before = items;
+    const moves = action === "trash" || action === "archive" || action === "inbox";
+    setItems((prev) =>
+      moves
+        ? prev.filter((i) => !ids.includes(i.id))
+        : prev.map((i) =>
+            ids.includes(i.id)
+              ? {
+                  ...i,
+                  ...(action === "read" && { unread: false }),
+                  ...(action === "unread" && { unread: true }),
+                  ...(action === "flag" && { flagged: true }),
+                  ...(action === "unflag" && { flagged: false }),
+                }
+              : i,
+          ),
+    );
+    if (moves && openId && ids.includes(openId)) setOpenId(null);
+    stopSelecting();
+    try {
+      const r = await postJson<{ done: string[]; failed: { id: string; error: string }[] }>("/api/mail/bulk", { ids, action });
+      if (r.failed.length) {
+        const failedIds = new Set(r.failed.map((f) => f.id));
+        setItems((prev) => {
+          const back = before.filter((i) => failedIds.has(i.id));
+          const rest = prev.filter((i) => !failedIds.has(i.id));
+          return [...rest, ...back].sort((a, b) => b.date.localeCompare(a.date));
+        });
+        flash(`${r.done.length} done, ${r.failed.length} couldn't be changed`);
+      } else {
+        flash(`${BULK_DONE[action]}${ids.length > 1 ? ` (${ids.length})` : ""}`);
+      }
+    } catch (e) {
+      setItems(before);
+      flash((e as Error).message);
+    }
+    refreshBoxes();
   }
 
   function flash(msg: string) {
@@ -115,6 +187,12 @@ export function MailApp({
   }
 
   function onChanged(id: string, c: { unread?: boolean; flagged?: boolean; removed?: boolean }) {
+    if (c.removed && id === openId) {
+      // Like Spark: after archiving or trashing, show the next message.
+      const at = items.findIndex((i) => i.id === id);
+      const next = at >= 0 ? items[at + 1] ?? items[at - 1] : undefined;
+      setOpenId(next && next.id !== id ? next.id : null);
+    }
     setItems((prev) =>
       c.removed
         ? prev.filter((i) => i.id !== id)
@@ -192,8 +270,22 @@ export function MailApp({
 
       <section className={`safe-top flex min-w-0 flex-1 flex-col bg-white md:max-w-md md:border-r md:border-line ${openId ? "hidden md:flex" : "flex"}`}>
         <header className="border-b border-line px-3 pb-2 pt-3">
+          {selecting ? (
+            <div className="flex h-11 items-center gap-2">
+              <button className="flex h-11 w-11 items-center justify-center rounded-md hover:bg-black/5" onClick={stopSelecting} aria-label="Stop selecting">
+                <CloseIcon />
+              </button>
+              <p className="flex-1 text-sm font-medium">{selected.size ? `${selected.size} selected` : "Select messages"}</p>
+              <button
+                className="rounded-md px-3 py-2 text-sm text-brand hover:bg-black/5"
+                onClick={() => setSelected(selected.size === items.length ? new Set() : new Set(items.map((i) => i.id)))}
+              >
+                {selected.size === items.length && items.length > 0 ? "Select none" : "Select all"}
+              </button>
+            </div>
+          ) : (
           <div className="flex items-center gap-2">
-            <button className="rounded-md p-1.5 hover:bg-black/5 md:hidden" onClick={() => setMenuOpen(true)} aria-label="Menu">
+            <button className="flex h-11 w-11 items-center justify-center rounded-md hover:bg-black/5 md:hidden" onClick={() => setMenuOpen(true)} aria-label="Menu">
               <MenuIcon />
             </button>
             <div className="min-w-0 flex-1">
@@ -203,14 +295,18 @@ export function MailApp({
                 {view.filter !== "all" && ` · ${view.filter === "unread" ? "Unread" : "Flagged"}`}
               </p>
             </div>
+            <button className="rounded-md px-2 py-2 text-sm text-brand hover:bg-black/5" onClick={() => setSelecting(true)}>
+              Select
+            </button>
             <button
-              className="rounded-full bg-brand p-2 text-white md:hidden"
+              className="flex h-10 w-10 items-center justify-center rounded-full bg-brand text-white md:hidden"
               onClick={() => setCompose({ kind: "new", mailbox: view.mailbox === "all" ? undefined : view.mailbox })}
               aria-label="New message"
             >
-              <PencilIcon className="h-4 w-4" />
+              <PencilIcon className="h-5 w-5" />
             </button>
           </div>
+          )}
           <form
             className="mt-2"
             onSubmit={(e) => {
@@ -242,41 +338,27 @@ export function MailApp({
         )}
 
         <ul className="flex-1 overflow-y-auto">
-          {items.map((m) => {
-            const box = byKey.get(m.mailbox);
-            return (
-              <li key={m.id}>
-                <button
-                  onClick={() => setOpenId(m.id)}
-                  className={`block w-full border-b border-line px-3 py-2.5 text-left hover:bg-paper ${openId === m.id ? "bg-paper" : ""}`}
-                >
-                  <div className="flex items-center gap-2">
-                    {m.unread ? <span className="h-2 w-2 shrink-0 rounded-full bg-brand" /> : <span className="h-2 w-2 shrink-0" />}
-                    <span className={`min-w-0 flex-1 truncate text-sm ${m.unread ? "font-semibold" : ""}`}>
-                      {view.folder === "sent" ? `To: ${who(m.to[0])}` : who(m.from)}
-                    </span>
-                    {m.flagged && <FlagIcon filled className="h-3.5 w-3.5 shrink-0 text-brand" />}
-                    {m.hasAttachments && <ClipIcon className="h-3.5 w-3.5 shrink-0 text-neutral-500" />}
-                    <span className="shrink-0 text-xs text-neutral-500">{shortDate(m.date)}</span>
-                  </div>
-                  <div className={`ml-4 truncate text-sm ${m.unread ? "text-ink" : "text-neutral-600"}`}>{m.subject}</div>
-                  <div className="ml-4 mt-1 flex flex-wrap items-center gap-1.5">
-                    {box && view.mailbox === "all" && (
-                      <span className="inline-flex items-center gap-1 text-[11px] text-neutral-500">
-                        <span className="h-1.5 w-1.5 rounded-full" style={{ background: box.color }} />
-                        {box.address}
-                      </span>
-                    )}
-                    {m.aliases.map((a) => (
-                      <span key={a} title={`Sent to the alias ${a}`} className="rounded-full bg-sage/15 px-1.5 py-px text-[10px] font-medium text-sage">
-                        via {aliasLabel(a)}
-                      </span>
-                    ))}
-                  </div>
-                </button>
-              </li>
-            );
-          })}
+          {items.map((m) => (
+            <MessageRow
+              key={m.id}
+              m={m}
+              box={byKey.get(m.mailbox)}
+              showBox={view.mailbox === "all"}
+              sent={view.folder === "sent"}
+              inTrash={view.folder === "trash"}
+              open={openId === m.id}
+              selecting={selecting}
+              selected={selected.has(m.id)}
+              onOpen={() => setOpenId(m.id)}
+              onToggle={() => toggle(m.id)}
+              onLongPress={() => {
+                setSelecting(true);
+                setSelected((prev) => new Set(prev).add(m.id));
+              }}
+              onSwipeLeft={() => bulk([m.id], view.folder === "trash" ? "inbox" : "trash")}
+              onSwipeRight={() => bulk([m.id], m.unread ? "read" : "unread")}
+            />
+          ))}
           {!loading && items.length === 0 && (
             <li className="p-6 text-center text-sm text-neutral-500">
               {boxes.every((b) => b.connected === false) ? "No mailbox is connected yet." : "Nothing here."}
@@ -294,6 +376,36 @@ export function MailApp({
             </li>
           )}
         </ul>
+
+        {selecting && (
+          <div className="safe-bottom grid grid-cols-5 border-t border-line bg-white">
+            {(
+              [
+                view.folder === "trash"
+                  ? { a: "inbox", label: "Restore", icon: <InboxIcon /> }
+                  : { a: "trash", label: "Trash", icon: <TrashIcon />, danger: true },
+                view.folder === "archive"
+                  ? { a: "inbox", label: "Inbox", icon: <InboxIcon /> }
+                  : { a: "archive", label: "Archive", icon: <ArchiveIcon /> },
+                { a: "read", label: "Read", icon: <MailOpenIcon /> },
+                { a: "unread", label: "Unread", icon: <MailDotIcon /> },
+                items.some((i) => selected.has(i.id) && !i.flagged)
+                  ? { a: "flag", label: "Flag", icon: <FlagIcon /> }
+                  : { a: "unflag", label: "Unflag", icon: <FlagIcon filled /> },
+              ] as { a: Bulk; label: string; icon: React.ReactNode; danger?: boolean }[]
+            ).map((b) => (
+              <button
+                key={b.label}
+                disabled={!selected.size}
+                onClick={() => bulk([...selected], b.a)}
+                className={`flex flex-col items-center gap-0.5 py-2 text-[11px] disabled:opacity-40 ${b.danger ? "text-brand" : "text-ink"}`}
+              >
+                {b.icon}
+                {b.label}
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       <main className={`safe-top min-w-0 flex-1 ${openId ? "block" : "hidden md:block"}`}>
