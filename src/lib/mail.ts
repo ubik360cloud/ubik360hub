@@ -144,12 +144,27 @@ async function listOne(m: MailboxConfig, q: ListQuery, fetchCount: number) {
   if (q.since) criteria.since = q.since.slice(0, 10);
   if (q.search) criteria.text = q.search;
   const needsSearch = Object.keys(criteria).length > 0;
-  const res = needsSearch
-    ? await hostinger.search(token, id, path, 1, fetchCount, criteria)
-    : await hostinger.list(token, id, path, 1, fetchCount);
-  let items = res.data.map((h) => fromHostinger(m.key, path, h));
-  if (q.unreadOnly) items = items.filter((i) => i.unread);
-  return { items, total: res.pagination.total };
+  const fetchPage = (page: number, perPage: number) =>
+    needsSearch
+      ? hostinger.search(token, id, path, page, perPage, criteria)
+      : hostinger.list(token, id, path, page, perPage);
+  if (!q.unreadOnly) {
+    const res = await fetchPage(1, fetchCount);
+    return { items: res.data.map((h) => fromHostinger(m.key, path, h)), total: res.pagination.total };
+  }
+  // The API can't search for unread mail, so look back through the folder page by page
+  // until we have enough unread messages, or as many as the folder says it holds.
+  // Without this, unread mail older than the newest few dozen never showed up.
+  const expected = (await hostingerFolders(m)).find((f) => f.path === path)?.unread;
+  const unread: MessageSummary[] = [];
+  let more = false;
+  for (let page = 1; page <= 10; page++) {
+    const res = await fetchPage(page, 100);
+    for (const h of res.data) if (h.unseen) unread.push(fromHostinger(m.key, path, h));
+    more = page * 100 < res.pagination.total;
+    if (!more || unread.length >= fetchCount || (expected !== undefined && unread.length >= expected)) break;
+  }
+  return { items: unread, total: more && unread.length >= fetchCount ? fetchCount + 1 : unread.length };
 }
 
 /**

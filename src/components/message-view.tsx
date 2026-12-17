@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { MessageBody, MessageDetail } from "@/lib/types";
 import {
   ArchiveIcon,
@@ -30,7 +30,7 @@ type Props = {
 function frameDoc(html: string, allowRemote: boolean): string {
   const img = allowRemote ? "data: https:" : "data:";
   const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'${allowRemote ? " https:" : ""}; font-src data:${allowRemote ? " https:" : ""}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;padding:16px;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#050505;word-wrap:break-word}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${html}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{overflow-x:auto}body{margin:0;padding:16px;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#050505;word-wrap:break-word}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${html}</body></html>`;
 }
 
 function textToHtml(text: string): string {
@@ -44,6 +44,8 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
   const [error, setError] = useState("");
   const [remote, setRemote] = useState(false);
   const [height, setHeight] = useState(400);
+  const frameObserver = useRef<ResizeObserver | null>(null);
+  useEffect(() => () => frameObserver.current?.disconnect(), []);
 
   useEffect(() => {
     let live = true;
@@ -196,10 +198,22 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
           className="mt-2 w-full border-0"
           style={{ height }}
           onLoad={(e) => {
-            // The mail can't run scripts, so the hub reads the frame's height itself.
+            // The mail can't run scripts, so the hub reads the frame's height itself, and
+            // keeps reading it as pictures arrive, so the mail is never cut off or left
+            // with a big gap under it.
+            frameObserver.current?.disconnect();
             try {
-              const h = (e.target as HTMLIFrameElement).contentDocument?.body?.scrollHeight;
-              if (h) setHeight(h + 32);
+              const d = (e.target as HTMLIFrameElement).contentDocument;
+              const measure = () => {
+                const h = Math.max(d?.body?.scrollHeight ?? 0, d?.documentElement?.scrollHeight ?? 0);
+                if (h) setHeight(h + 16);
+              };
+              measure();
+              if (d?.body && typeof ResizeObserver !== "undefined") {
+                frameObserver.current = new ResizeObserver(measure);
+                frameObserver.current.observe(d.body);
+              }
+              d?.querySelectorAll("img").forEach((img) => img.addEventListener("load", measure, { once: true }));
             } catch {
               setHeight(1200);
             }
