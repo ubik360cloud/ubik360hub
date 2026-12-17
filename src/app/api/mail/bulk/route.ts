@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { fail, guard } from "@/lib/http";
-import { moveMessage, setFlags } from "@/lib/mail";
+import { actOnMany } from "@/lib/mail";
 import { parseId } from "@/lib/types";
 
 // One action on many messages at once (the list's select mode and swipes).
@@ -8,16 +8,12 @@ import { parseId } from "@/lib/types";
 const ACTIONS = ["trash", "archive", "inbox", "read", "unread", "flag", "unflag"] as const;
 type Action = (typeof ACTIONS)[number];
 
-async function one(id: string, action: Action) {
-  const ref = parseId(id);
-  if (!ref) throw new Error("Bad message id");
-  if (action === "trash" || action === "archive" || action === "inbox") {
-    return moveMessage(ref.mailbox, ref.folder, ref.uid, action);
-  }
-  return setFlags(ref.mailbox, ref.folder, ref.uid, {
+function change(action: Action) {
+  if (action === "trash" || action === "archive" || action === "inbox") return { move: action };
+  return {
     seen: action === "read" ? true : action === "unread" ? false : undefined,
     flagged: action === "flag" ? true : action === "unflag" ? false : undefined,
-  });
+  };
 }
 
 export async function POST(request: Request) {
@@ -29,22 +25,32 @@ export async function POST(request: Request) {
   if (!ACTIONS.includes(body.action as Action)) return fail(new Error("Bad action"), 400);
   const action = body.action as Action;
 
-  const done: string[] = [];
+  // Group by mailbox and folder: the Mail API's bulk calls work on one folder at a time.
+  const groups = new Map<string, { mailbox: string; folder: string; uids: string[]; ids: Map<string, string> }>();
   const failed: { id: string; error: string }[] = [];
-  let next = 0;
-  // A few at a time, so the Mail API's rate limit isn't hit.
+  for (const id of ids) {
+    const ref = parseId(id);
+    if (!ref) {
+      failed.push({ id, error: "Bad message id" });
+      continue;
+    }
+    const k = `${ref.mailbox}\u0000${ref.folder}`;
+    let g = groups.get(k);
+    if (!g) groups.set(k, (g = { mailbox: ref.mailbox, folder: ref.folder, uids: [], ids: new Map() }));
+    g.uids.push(ref.uid);
+    g.ids.set(ref.uid, id);
+  }
+
   await Promise.all(
-    Array.from({ length: Math.min(4, ids.length) }, async () => {
-      while (next < ids.length) {
-        const id = ids[next++];
-        try {
-          await one(id, action);
-          done.push(id);
-        } catch (e) {
-          failed.push({ id, error: (e as Error).message });
-        }
+    [...groups.values()].map(async (g) => {
+      try {
+        const bad = await actOnMany(g.mailbox, g.folder, g.uids, change(action));
+        for (const b of bad) failed.push({ id: g.ids.get(b.uid) ?? b.uid, error: b.error });
+      } catch (e) {
+        for (const id of g.ids.values()) failed.push({ id, error: (e as Error).message });
       }
     }),
   );
-  return NextResponse.json({ done, failed });
+  const failedIds = new Set(failed.map((f) => f.id));
+  return NextResponse.json({ done: ids.filter((id) => !failedIds.has(id)), failed });
 }

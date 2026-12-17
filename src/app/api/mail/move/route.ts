@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { fail, guard } from "@/lib/http";
-import { moveMessage } from "@/lib/mail";
+import { actOnMany } from "@/lib/mail";
 import { parseId } from "@/lib/types";
 
 export async function POST(request: Request) {
@@ -11,7 +11,8 @@ export async function POST(request: Request) {
   if (!ref) return fail(new Error("Bad message id"), 400);
   if (!["archive", "trash", "inbox"].includes(body.to)) return fail(new Error("Bad target"), 400);
   try {
-    await moveMessage(ref.mailbox, ref.folder, ref.uid, body.to as "archive" | "trash" | "inbox");
+    const failed = await actOnMany(ref.mailbox, ref.folder, [ref.uid], { move: body.to as "archive" | "trash" | "inbox" });
+    if (failed.length) return fail(new Error(failed[0].error), 502);
     return NextResponse.json({ ok: true });
   } catch (e) {
     return fail(e);

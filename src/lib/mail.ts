@@ -250,6 +250,62 @@ export async function moveMessage(key: string, folder: string, uid: string, role
   folderCache.delete(m.key);
 }
 
+/**
+ * One action on many messages from the same mailbox and folder, using the Mail API's
+ * bulk calls (100 UIDs a call). Returns the UIDs that failed, with why.
+ */
+export async function actOnMany(
+  key: string,
+  folder: string,
+  uids: string[],
+  action: { move: "archive" | "trash" | "inbox" } | { seen?: boolean; flagged?: boolean },
+): Promise<{ uid: string; error: string }[]> {
+  const m = mustGet(key);
+  if (m.source.kind === "ouner") {
+    const failed: { uid: string; error: string }[] = [];
+    for (const uid of uids) {
+      try {
+        if ("move" in action) await moveMessage(key, folder, uid, action.move);
+        else await setFlags(key, folder, uid, action);
+      } catch (e) {
+        failed.push({ uid, error: (e as Error).message });
+      }
+    }
+    return failed;
+  }
+  const { token, id } = await hctx(m);
+  const nums = uids.map(Number).filter((n) => Number.isInteger(n) && n > 0);
+  const failed: { uid: string; error: string }[] = uids
+    .filter((u) => !nums.includes(Number(u)))
+    .map((uid) => ({ uid, error: "Bad message id" }));
+  let target: string | undefined;
+  const add: string[] = [];
+  const remove: string[] = [];
+  if ("move" in action) {
+    target = await folderPath(m, action.move);
+    if (!target) return uids.map((uid) => ({ uid, error: `${m.address} has no ${action.move} folder.` }));
+  } else {
+    if (action.seen !== undefined) (action.seen ? add : remove).push("\\Seen");
+    if (action.flagged !== undefined) (action.flagged ? add : remove).push("\\Flagged");
+    if (!add.length && !remove.length) return failed;
+  }
+  for (let i = 0; i < nums.length; i += 100) {
+    const chunk = nums.slice(i, i + 100);
+    try {
+      if (target) {
+        await hostinger.moveMany(token, id, folder, chunk, target);
+      } else {
+        const r = await hostinger.setFlagsMany(token, id, folder, chunk, add, remove);
+        for (const f of r?.data?.failed ?? []) failed.push({ uid: String(f.uid), error: f.error || "Not updated" });
+      }
+    } catch (e) {
+      for (const n of chunk) failed.push({ uid: String(n), error: (e as Error).message });
+    }
+  }
+  folderCache.delete(m.key);
+  return failed;
+}
+
 export async function sendMessage(msg: OutgoingMessage, idempotencyKey: string) {
   const m = mustGet(msg.mailbox);
   if (m.source.kind === "ouner") return ounerSource.send(msg, idempotencyKey);

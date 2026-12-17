@@ -10,6 +10,7 @@ export class HostingerError extends Error {
     public status: number,
     public code: string,
     message: string,
+    public params?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -74,12 +75,20 @@ async function call<T>(
     if (!res.ok) {
       let code = "ERR_HTTP";
       let message = `Hostinger Mail API ${res.status}`;
+      let params: Record<string, unknown> | undefined;
       try {
         const body = await res.json();
         code = body.code || code;
         message = body.error || message;
+        params = body.params && typeof body.params === "object" ? body.params : undefined;
       } catch {}
-      throw new HostingerError(res.status, code, message);
+      // On a 422 the API names each field it rejected in params; show those, not just the headline.
+      const detail = params
+        ? Object.entries(params)
+            .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(" ") : String(v)}`)
+            .join("; ")
+        : "";
+      throw new HostingerError(res.status, code, detail ? `${message} (${detail})` : message, params);
     }
     if (init.raw) return res as unknown as T;
     if (res.status === 204) return undefined as T;
@@ -89,6 +98,14 @@ async function call<T>(
 }
 
 const enc = encodeURIComponent;
+
+// The API rejects an empty addFlags or removeFlags list, so only send the ones in use.
+function flagBody(addFlags: string[], removeFlags: string[]) {
+  const body: { addFlags?: string[]; removeFlags?: string[] } = {};
+  if (addFlags.length) body.addFlags = addFlags;
+  if (removeFlags.length) body.removeFlags = removeFlags;
+  return body;
+}
 export const WEBHOOK_NAME = "Ubik360Hub new mail";
 const mb = (id: string) => `/mailboxes/${enc(id)}`;
 const fm = (id: string, folder: string) => `${mb(id)}/folders/${enc(folder)}/messages`;
@@ -158,7 +175,20 @@ export const hostinger = {
   ) =>
     call(t, `${fm(id, folder)}/${enc(uid)}`, {
       method: "PATCH",
-      body: JSON.stringify({ addFlags, removeFlags }),
+      body: JSON.stringify(flagBody(addFlags, removeFlags)),
+    }),
+
+  // Bulk forms: up to 100 UIDs from one folder per call.
+  setFlagsMany: (t: string, id: string, folder: string, uids: number[], addFlags: string[], removeFlags: string[]) =>
+    call<{ data?: { failed?: { uid: number; error?: string }[] } }>(t, `${fm(id, folder)}/flags`, {
+      method: "POST",
+      body: JSON.stringify({ uids, ...flagBody(addFlags, removeFlags) }),
+    }),
+
+  moveMany: (t: string, id: string, folder: string, uids: number[], targetFolder: string) =>
+    call(t, `${fm(id, folder)}/move`, {
+      method: "POST",
+      body: JSON.stringify({ uids, targetFolder }),
     }),
 
   move: (t: string, id: string, folder: string, uid: string, targetFolder: string) =>
