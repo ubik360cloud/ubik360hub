@@ -433,6 +433,33 @@ export async function sendMessage(msg: OutgoingMessage, idempotencyKey: string) 
   folderCache.delete(m.key);
 }
 
+/**
+ * Saves a message to the mailbox's Drafts folder, unsent, for the owner to review and send
+ * from a mail client. Hostinger mailboxes only.
+ */
+export async function saveDraft(msg: OutgoingMessage): Promise<{ uid: string; folder: string }> {
+  const m = mustGet(msg.mailbox);
+  if (m.source.kind === "ouner") throw new Error(`${m.address} can't keep drafts in the hub.`);
+  const { token, id } = await hctx(m);
+  const r = await hostinger.createDraft(token, id, {
+    to: msg.to.map((a) => a.address),
+    cc: msg.cc.map((a) => a.address),
+    bcc: msg.bcc.map((a) => a.address),
+    displayName: usesPenName(m) ? senderFor(m).name : process.env.HUB_DISPLAY_NAME || senderFor(m).name,
+    subject: msg.subject,
+    text: msg.text,
+    html: msg.html,
+    attachments: msg.attachments.map((a) => ({
+      filename: a.filename,
+      content: a.content,
+      contentType: a.contentType,
+      encoding: "base64",
+    })),
+  });
+  folderCache.delete(m.key);
+  return { uid: String(r.uid ?? ""), folder: String(r.folder ?? "Drafts") };
+}
+
 // ---------- Conversation reading for Write with AI ----------
 
 export type ThreadEntry = { from: string; date: string; mine: boolean; text: string };

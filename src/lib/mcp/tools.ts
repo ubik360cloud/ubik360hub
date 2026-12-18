@@ -15,12 +15,13 @@ import {
   mailboxStatuses,
   moveToFolder,
   sendMessage,
+  saveDraft,
 } from "../mail";
 import type { Address, FolderRole, MessageSummary } from "../types";
 import { parseId } from "../types";
 
 // The tools Claude gets through the connector. Reading never marks mail as read.
-// Claude can reply, send, make folders, move mail between folders, mark it read or unread,
+// Claude can reply, send, save drafts (never sent), make folders, move mail between folders, mark it read or unread,
 // and delete it. Deleting moves mail to Trash; only mail already in Trash can be deleted for
 // good. Claude asks Jose before each send and each delete; the hub only carries them out.
 
@@ -33,6 +34,7 @@ const mailboxKeys = MAILBOXES.map((m) => m.key);
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const SEND = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 const ORGANIZE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+const DRAFT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const DELETE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 const ids = { type: "array", items: { type: "string" }, minItems: 1, maxItems: 500, description: "Message ids from search_messages." };
 
@@ -141,6 +143,26 @@ export const TOOLS = [
       additionalProperties: false,
     },
     annotations: SEND,
+  },
+  {
+    name: "save_draft",
+    title: "Save a draft",
+    description:
+      "Saves a new email, unsent, in the Drafts folder of one of the hub's mailboxes, so the owner can review it and send it from a mail client. It never sends anything. Mail from 360 Print Studio mailboxes is signed Manny Torres and must not carry Jose's real name. jose@ouner.io can't keep drafts.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        from_mailbox: { type: "string", enum: mailboxKeys },
+        to: { type: "array", items: { type: "string" }, minItems: 1 },
+        cc: { type: "array", items: { type: "string" } },
+        bcc: { type: "array", items: { type: "string" } },
+        subject: { type: "string" },
+        text: { type: "string" },
+      },
+      required: ["from_mailbox", "to", "subject", "text"],
+      additionalProperties: false,
+    },
+    annotations: DRAFT,
   },
   {
     name: "list_folders",
@@ -492,6 +514,25 @@ export async function callTool(name: string, args: Json): Promise<ToolResult> {
         if (problem) return err(problem);
         await sendMessage({ mailbox: key, to, cc, bcc, subject, text, attachments: [] }, `mcp-send/${crypto.randomUUID()}`);
         return ok({ sent: true, from: m.address, as: senderFor(m).name, to: to.map(show), cc: cc.map(show), bcc: bcc.map(show), subject });
+      }
+
+      case "save_draft": {
+        const key = String(args.from_mailbox ?? "");
+        const m = mailboxByKey(key);
+        if (!m) return err("Pick from_mailbox from list_mailboxes.");
+        if (!isConfigured(m)) return err(`${m.address} isn't connected to the hub yet.`);
+        if (m.source.kind === "ouner") return err(`${m.address} can't keep drafts in the hub.`);
+        const to = addresses(args.to, "to");
+        const cc = addresses(args.cc, "cc");
+        const bcc = addresses(args.bcc, "bcc");
+        if (to.length === 0) return err("Add at least one recipient.");
+        const subject = (str(args.subject, 500) ?? "").trim();
+        const text = str(args.text)?.trim() ?? "";
+        if (!text) return err("The message is empty.");
+        const problem = penNameProblem(key, `${subject}\n${text}`);
+        if (problem) return err(problem);
+        const saved = await saveDraft({ mailbox: key, to, cc, bcc, subject, text, attachments: [] });
+        return ok({ saved: true, sent: false, mailbox: m.address, folder: saved.folder, uid: saved.uid, as: senderFor(m).name, to: to.map(show), cc: cc.map(show), bcc: bcc.map(show), subject });
       }
 
       case "list_folders": {
