@@ -85,6 +85,7 @@ To connect: Claude → Settings → Connectors → Add custom connector → URL
 `https://hub.ubik360.com/api/mcp` → Connect → sign in to the hub → Allow.
 
 Tools: `list_mailboxes`, `search_messages`, `read_message` (leaves unread mail unread),
+`download_attachment` (one attached file up to 4 MB, as base64; CSV and text also readable),
 `reply_to_message` (same conversation, from the mailbox it came to), `send_message`,
 `list_folders`, `create_folder`, `move_messages` (into any folder of the same mailbox),
 `mark_messages` (read, unread, flagged) and `delete_messages`. Deleting moves mail to Trash;
