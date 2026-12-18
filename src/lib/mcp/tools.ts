@@ -7,6 +7,7 @@ import {
   deleteFromTrash,
   findFolder,
   freshText,
+  getAttachment,
   getMessage,
   getThread,
   listFolders,
@@ -79,6 +80,23 @@ export const TOOLS = [
       properties: {
         id: { type: "string", description: "A message id from search_messages." },
         include_thread: { type: "boolean", default: false },
+      },
+      required: ["id"],
+      additionalProperties: false,
+    },
+    annotations: READ,
+  },
+  {
+    name: "download_attachment",
+    title: "Download an attachment",
+    description:
+      "One file attached to a message, by its filename as read_message lists it (or its position in that list). Returns the file's name, type and size, and its bytes as base64 in content_base64, to save and open. Text files (CSV, plain text, JSON) also come back readable in text. Files up to 4 MB. Leaves the message unread if it was unread.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string", description: "A message id from search_messages." },
+        filename: { type: "string", description: "The attachment's filename, as read_message lists it." },
+        index: { type: "integer", minimum: 1, description: "Instead of filename: the attachment's position in read_message's list, from 1." },
       },
       required: ["id"],
       additionalProperties: false,
@@ -193,6 +211,8 @@ export const TOOLS = [
     annotations: DELETE,
   },
 ];
+
+const ATTACHMENT_MAX = 4 * 1024 * 1024;
 
 const ok = (data: Json): ToolResult => ({ content: [{ type: "text", text: JSON.stringify(data, null, 2) }], structuredContent: data });
 const err = (message: string): ToolResult => ({ content: [{ type: "text", text: message }], isError: true });
@@ -371,6 +391,54 @@ export async function callTool(name: string, args: Json): Promise<ToolResult> {
             text: plain(body).slice(0, 50_000),
             ...(thread ? { earlier_in_thread: thread } : {}),
           });
+        } finally {
+          if (wasUnread) await markUnread(r.mailbox, r.folder, r.uid).catch(() => {});
+        }
+      }
+
+      case "download_attachment": {
+        const r = ref(args.id);
+        const wasUnread = await unreadState(r.mailbox, r.folder, r.uid);
+        try {
+          const { detail } = await getMessage(r.mailbox, r.folder, r.uid);
+          const files = detail.attachments.filter((a) => !a.inline);
+          const names = files.map((a) => a.filename);
+          const wanted = str(args.filename, 500)?.trim();
+          const index = Number(args.index);
+          let file = wanted
+            ? files.find((a) => a.filename === wanted) ?? files.find((a) => a.filename.toLowerCase() === wanted.toLowerCase())
+            : Number.isInteger(index) && index >= 1
+              ? files[index - 1]
+              : files.length === 1
+                ? files[0]
+                : undefined;
+          if (!file && wanted) {
+            const dupes = files.filter((a) => a.filename.toLowerCase().includes(wanted.toLowerCase()));
+            if (dupes.length === 1) file = dupes[0];
+          }
+          if (!file) {
+            return err(
+              files.length === 0
+                ? "This message has no attached files."
+                : `Say which file: ${names.map((n, i) => `${i + 1}. ${n}`).join("; ")}`,
+            );
+          }
+          if (file.size > ATTACHMENT_MAX) return err(`${file.filename} is ${Math.round(file.size / 1024)} KB, over the 4 MB this tool returns.`);
+          const res = await getAttachment(r.mailbox, r.folder, r.uid, file.id);
+          if (!res.ok) return err(`The mail server couldn't return ${file.filename} (${res.status}).`);
+          const bytes = Buffer.from(await res.arrayBuffer());
+          if (bytes.length > ATTACHMENT_MAX) return err(`${file.filename} is ${Math.round(bytes.length / 1024)} KB, over the 4 MB this tool returns.`);
+          const type = (file.contentType || res.headers.get("content-type") || "application/octet-stream").split(";")[0].trim();
+          const readable = /^text\//.test(type) || /json|xml|csv/.test(type) || /\.(csv|txt|tsv|json)$/i.test(file.filename);
+          const data: Json = {
+            filename: file.filename,
+            type,
+            size: bytes.length,
+            ...(readable ? { text: bytes.toString("utf8").slice(0, 200_000) } : {}),
+            content_base64: bytes.toString("base64"),
+          };
+          // Text only: structured content would carry the file a second time.
+          return { content: [{ type: "text", text: JSON.stringify(data) }] };
         } finally {
           if (wasUnread) await markUnread(r.mailbox, r.folder, r.uid).catch(() => {});
         }
