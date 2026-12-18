@@ -2,8 +2,21 @@ import { NextResponse, type NextRequest } from "next/server";
 import { SESSION_COOKIE, verifySessionValue } from "@/lib/session";
 
 // Everything is behind the sign-in except the pieces that must load without it.
-// /api/agent and /api/hooks check their own bearer tokens.
-const OPEN = [/^\/login$/, /^\/api\/login(\/code)?$/, /^\/robots\.txt$/, /^\/api\/agent\//, /^\/api\/hooks\//, /^\/manifest\.webmanifest$/, /^\/sw\.js$/];
+// /api/agent, /api/hooks and /api/mcp check their own bearer tokens.
+const OPEN = [
+  /^\/login$/,
+  /^\/api\/login(\/code)?$/,
+  /^\/robots\.txt$/,
+  /^\/api\/agent\//,
+  /^\/api\/hooks\//,
+  /^\/manifest\.webmanifest$/,
+  /^\/sw\.js$/,
+  // Claude connector: discovery, registration and tokens are public by design (OAuth);
+  // /api/mcp checks its own access token. /oauth/authorize stays behind the sign-in.
+  /^\/\.well-known\/oauth-(authorization-server|protected-resource)(\/.*)?$/,
+  /^\/api\/oauth\/(metadata|resource|register|token)$/,
+  /^\/api\/mcp$/,
+];
 
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;

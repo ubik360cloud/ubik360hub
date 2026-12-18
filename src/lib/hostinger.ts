@@ -197,6 +197,16 @@ export const hostinger = {
       body: JSON.stringify({ targetFolder }),
     }),
 
+  createFolder: (t: string, id: string, name: string) =>
+    call<{ data?: HFolder }>(t, `${mb(id)}/folders`, {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }).then((r) => r?.data),
+
+  // Removes the message from the folder for good (no Trash copy). Callers use it only in Trash.
+  deleteMessage: (t: string, id: string, folder: string, uid: string) =>
+    call(t, `${fm(id, folder)}/${enc(uid)}`, { method: "DELETE" }).then(() => undefined),
+
   send: (t: string, id: string, body: Record<string, unknown>) =>
     call(t, `${mb(id)}/send`, { method: "POST", body: JSON.stringify(body) }),
 

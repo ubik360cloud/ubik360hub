@@ -74,6 +74,29 @@ Add `hub.ubik360.com` to the Vercel project, then a CNAME record at Hostinger DN
 
 Nothing under `/api/agent` can send, move, flag or delete.
 
+## 8. Claude connector (read and reply from Claude)
+
+`https://hub.ubik360.com/api/mcp` is an MCP server that Claude can add as a custom connector.
+No secret is copied anywhere: Claude signs in through the hub's own sign-in (code to your
+mailbox), you press **Allow**, and the hub gives Claude its own short-lived access token.
+The Mail API tokens never leave the server.
+
+To connect: Claude → Settings → Connectors → Add custom connector → URL
+`https://hub.ubik360.com/api/mcp` → Connect → sign in to the hub → Allow.
+
+Tools: `list_mailboxes`, `search_messages`, `read_message` (leaves unread mail unread),
+`reply_to_message` (same conversation, from the mailbox it came to), `send_message`,
+`list_folders`, `create_folder`, `move_messages` (into any folder of the same mailbox),
+`mark_messages` (read, unread, flagged) and `delete_messages`. Deleting moves mail to Trash;
+`permanent` deletes for good only mail that is already in Trash. jose@ouner.io has only Inbox
+and Archive, so there it can't make folders and deleting archives. 360 Print Studio mail goes out as Manny
+Torres, and the hub refuses a message from those mailboxes that carries Jose's real name.
+
+- Only Claude's callback addresses can sign in (`HUB_MCP_REDIRECT_URIS` adds more).
+- Access tokens last an hour; Claude renews them for up to 90 days of no use.
+- To cut Claude off at once: set `HUB_MCP_OFF=1`, or set/change `HUB_MCP_SECRET`
+  (tokens are signed with it, or with a key derived from `HUB_SESSION_SECRET`), and redeploy.
+
 ## Aliases
 
 Mail sent to an alias shows a "via alias@" tag: alerts@ and marketing@ (→ hello@360PS),
