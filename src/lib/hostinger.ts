@@ -210,6 +210,13 @@ export const hostinger = {
   send: (t: string, id: string, body: Record<string, unknown>) =>
     call(t, `${mb(id)}/send`, { method: "POST", body: JSON.stringify(body) }),
 
+  // Saves a message to the mailbox's Drafts folder without sending it.
+  createDraft: (t: string, id: string, body: Record<string, unknown>) =>
+    call<{ data?: { uid?: number | string; folder?: string } }>(t, `${mb(id)}/drafts`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }).then((r) => r?.data ?? {}),
+
   webhooks: (t: string, id: string) =>
     call<{ data: { id?: string; resourceId?: string; name?: string; url?: string }[] }>(
       t,
