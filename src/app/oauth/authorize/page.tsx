@@ -2,7 +2,7 @@ import Image from "next/image";
 import { redirect } from "next/navigation";
 import { isSignedIn } from "@/lib/auth";
 import { MAILBOXES } from "@/lib/config";
-import { checkAuthRequest, connectorOff } from "@/lib/mcp/oauth";
+import { checkAuthRequest, connectorOff, issueConsent } from "@/lib/mcp/oauth";
 
 // The page Claude sends Jose to when he adds the connector. The proxy has already made
 // him sign in to the hub (code to his own mailbox); here he says yes or no.
@@ -52,6 +52,7 @@ export default async function AuthorizePage({ searchParams }: { searchParams: Pr
               code_challenge: checked.req.codeChallenge,
               code_challenge_method: checked.req.codeChallengeMethod,
               resource: checked.req.resource,
+              consent: issueConsent(checked.req),
             }).map(([k, v]) => (v === undefined ? null : <input key={k} type="hidden" name={k} value={v} />))}
             <p className="text-sm text-neutral-700">
               <strong>{checked.client.name}</strong> ({new URL(checked.req.redirectUri).host}) wants to:

@@ -10,9 +10,12 @@ export async function guard(request: Request, opts: { write?: boolean } = {}): P
   if (opts.write) {
     const origin = request.headers.get("origin");
     const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-    if (!origin || !host || new URL(origin).host !== host) {
-      return NextResponse.json({ error: "Bad origin" }, { status: 403 });
-    }
+    let same = false;
+    try {
+      // A form post from a no-referrer page sends "Origin: null", which isn't a URL.
+      same = !!origin && !!host && new URL(origin).host === host;
+    } catch {}
+    if (!same) return NextResponse.json({ error: "Bad origin" }, { status: 403 });
   }
   return null;
 }

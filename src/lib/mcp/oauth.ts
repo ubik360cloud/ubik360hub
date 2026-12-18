@@ -37,8 +37,8 @@ function key(): Buffer {
   return createHmac("sha256", s).update("ubik360hub.mcp.v1").digest();
 }
 
-type Kind = "client" | "code" | "access" | "refresh";
-const PREFIX: Record<Kind, string> = { client: "hc1", code: "hk1", access: "ha1", refresh: "hr1" };
+type Kind = "client" | "code" | "access" | "refresh" | "consent";
+const PREFIX: Record<Kind, string> = { client: "hc1", code: "hk1", access: "ha1", refresh: "hr1", consent: "hx1" };
 
 function seal(kind: Kind, payload: Record<string, unknown>): string {
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
@@ -131,6 +131,24 @@ export function checkAuthRequest(p: Partial<AuthRequest> & { responseType?: stri
 }
 
 type CodeData = { c: string; r: string; ch: string; exp: number; res?: string };
+
+// The consent page carries this token, so its Allow can be told from a post made by another
+// site. The hub sends no Referer, and with that policy browsers send "Origin: null" on a form
+// post, so the usual same-origin check can't be used here.
+const CONSENT_SECONDS = 15 * 60;
+const consentBinding = (req: AuthRequest) =>
+  createHash("sha256")
+    .update([req.clientId, req.redirectUri, req.codeChallenge, req.state ?? ""].join("\n"))
+    .digest("base64url");
+
+export function issueConsent(req: AuthRequest): string {
+  return seal("consent", { b: consentBinding(req), exp: now() + CONSENT_SECONDS });
+}
+
+export function checkConsent(token: string | null | undefined, req: AuthRequest): boolean {
+  const data = open<{ b?: string }>("consent", token);
+  return !!data && data.b === consentBinding(req);
+}
 
 export function issueCode(req: AuthRequest): string {
   return seal("code", {
