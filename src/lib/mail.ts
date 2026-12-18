@@ -449,6 +449,12 @@ export async function saveDraft(msg: OutgoingMessage): Promise<{ uid: string; fo
     subject: msg.subject,
     text: msg.text,
     html: msg.html,
+    attachments: msg.attachments.map((a) => ({
+      filename: a.filename,
+      content: a.content,
+      contentType: a.contentType,
+      encoding: "base64",
+    })),
   });
   folderCache.delete(m.key);
   return { uid: String(r.uid ?? ""), folder: String(r.folder ?? "Drafts") };
