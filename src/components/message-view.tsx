@@ -30,7 +30,7 @@ type Props = {
 function frameDoc(html: string, allowRemote: boolean): string {
   const img = allowRemote ? "data: https:" : "data:";
   const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'${allowRemote ? " https:" : ""}; font-src data:${allowRemote ? " https:" : ""}`;
-  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{overflow-x:auto}body{margin:0;padding:16px;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#050505;word-wrap:break-word}img{max-width:100%;height:auto}table{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${html}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><base target="_blank"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{max-width:100%;overflow-x:hidden}body{margin:0;padding:16px;overflow-wrap:anywhere;font:15px/1.5 -apple-system,system-ui,sans-serif;color:#050505;word-wrap:break-word}img{max-width:100%;height:auto}table{max-width:100%!important}td,th{overflow-wrap:anywhere}*{max-width:100%}pre{white-space:pre-wrap}</style></head><body>${html}</body></html>`;
 }
 
 function textToHtml(text: string): string {
@@ -81,7 +81,7 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
   // 44px tap targets with 24px icons drawn at their own size, so they stay sharp on the iPhone.
   const btn = "flex h-11 min-w-11 items-center justify-center gap-1.5 rounded-md px-2 text-sm text-ink hover:bg-black/5";
   return (
-    <div className="flex h-full flex-col bg-white">
+    <div className="flex h-full w-full min-w-0 flex-col bg-white">
       <div className="flex items-center gap-0.5 border-b border-line px-1 py-1">
         <button onClick={onBack} className={`${btn} md:hidden`} aria-label="Back">
           <BackIcon />
@@ -140,9 +140,9 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
         </button>
       </div>
 
-      <div className="flex-1 overflow-y-auto">
+      <div className="min-w-0 flex-1 overflow-y-auto overflow-x-hidden">
         <div className="px-5 pt-5">
-          <h1 className="font-serif text-2xl leading-tight">{d.subject}</h1>
+          <h1 className="font-serif text-2xl leading-tight [overflow-wrap:anywhere]">{d.subject}</h1>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
             {mailbox && (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-paper px-2 py-0.5 text-xs">
@@ -156,7 +156,7 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
               </span>
             ))}
           </div>
-          <div className="mt-3 text-sm">
+          <div className="mt-3 text-sm [overflow-wrap:anywhere]">
             <div>
               <span className="font-medium">{who(d.from)}</span>{" "}
               <span className="text-neutral-500">&lt;{d.from.address}&gt;</span>
@@ -195,7 +195,7 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
           // No allow-scripts: same-origin only lets the hub measure the frame; the mail itself can run nothing.
           sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
           srcDoc={doc}
-          className="mt-2 w-full border-0"
+          className="mt-2 block w-px min-w-full max-w-full border-0"
           style={{ height }}
           onLoad={(e) => {
             // The mail can't run scripts, so the hub reads the frame's height itself, and

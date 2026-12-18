@@ -352,7 +352,7 @@ export function MailApp({
   );
 
   return (
-    <div className="flex h-dvh overflow-hidden">
+    <div className="flex h-dvh w-full max-w-[100vw] overflow-hidden">
       {/* Sidebar: fixed on desktop, a drawer on the phone. */}
       <aside className="hidden w-64 shrink-0 border-r border-line md:block">{sidebar}</aside>
       {menuOpen && (
@@ -531,7 +531,7 @@ export function MailApp({
       {/* On the phone the open message covers the list instead of replacing it, so the
           list keeps its place for when you go back. */}
       <main
-        className={`safe-top min-w-0 flex-1 bg-white ${openId ? "fixed inset-0 z-20 md:static md:z-auto" : "hidden"} md:block`}
+        className={`safe-top min-w-0 flex-1 overflow-hidden bg-white ${openId ? "fixed inset-0 z-20 md:static md:z-auto" : "hidden"} md:block`}
       >
         {openId ? (
           <MessageView
