@@ -39,6 +39,19 @@ function textToHtml(text: string): string {
   return `<pre style="font:inherit;margin:0">${linked}</pre>`;
 }
 
+// Some mail carries an HTML part with nothing visible in it next to the real plain text
+// (seen on plain-text mail in Sent). Showing that empty HTML left the
+// message blank, so HTML is used only when it shows something.
+function showsSomething(html: string | undefined): html is string {
+  if (!html) return false;
+  if (/<(img|table|hr|svg)\b/i.test(html)) return true;
+  const text = html
+    .replace(/<(style|script|head|title)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ");
+  return /\S/.test(text);
+}
+
 export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: Props) {
   const [data, setData] = useState<{ detail: MessageDetail; body: MessageBody } | null>(null);
   const [error, setError] = useState("");
@@ -68,14 +81,14 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
   const hasRemote = useMemo(() => /\b(src|background)=["']?https?:/i.test(data?.body.html ?? ""), [data]);
   const doc = useMemo(() => {
     if (!data) return "";
-    const html = data.body.html ?? textToHtml(data.body.text ?? "");
+    const html = showsSomething(data.body.html) ? data.body.html : textToHtml(data.body.text ?? "");
     return frameDoc(html, remote);
   }, [data, remote]);
 
   if (error) return <div className="p-6 text-sm text-brand">{error}</div>;
   if (!data) return <div className="p-6 text-sm text-neutral-500">Opening…</div>;
   const d = data.detail;
-  const plain = data.body.text ?? (data.body.html ?? "").replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ");
+  const plain = data.body.text?.trim() ? data.body.text : (data.body.html ?? "").replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ");
   const files = d.attachments.filter((a) => !a.inline || !a.contentId);
 
   // 44px tap targets with 24px icons drawn at their own size, so they stay sharp on the iPhone.

@@ -56,8 +56,14 @@ async function call<T>(
   path: string,
   init: RequestInit & { raw?: boolean } = {},
 ): Promise<T> {
+  // Reads are retried when Hostinger's mail service briefly fails (502/503/504 or a dropped
+  // connection), so a short outage doesn't show as an error. Writes such as sending are never
+  // retried here, because a retry could send the same mail twice.
+  const safe = !init.method || init.method === "GET";
   for (let attempt = 0; attempt < 3; attempt++) {
-    const res = await fetch(`${BASE}${path}`, {
+    let res: Response;
+    try {
+      res = await fetch(`${BASE}${path}`, {
       ...init,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -66,7 +72,18 @@ async function call<T>(
         ...init.headers,
       },
       cache: "no-store",
-    });
+      });
+    } catch (e) {
+      if (safe && attempt < 2) {
+        await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+        continue;
+      }
+      throw new HostingerError(0, "ERR_NETWORK", `Hostinger's mail service didn't answer (${(e as Error).message}). The hub tries again on its next refresh.`);
+    }
+    if (safe && [502, 503, 504].includes(res.status) && attempt < 2) {
+      await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
+      continue;
+    }
     if (res.status === 429 && attempt < 2) {
       const wait = Math.min(Number(res.headers.get("retry-after") || "1"), 5);
       await new Promise((r) => setTimeout(r, wait * 1000));
@@ -74,7 +91,10 @@ async function call<T>(
     }
     if (!res.ok) {
       let code = "ERR_HTTP";
-      let message = `Hostinger Mail API ${res.status}`;
+      let message =
+        res.status >= 500
+          ? `Hostinger's mail service is having trouble (${res.status}). The hub tries again on its next refresh.`
+          : `Hostinger Mail API ${res.status}`;
       let params: Record<string, unknown> | undefined;
       try {
         const body = await res.json();
