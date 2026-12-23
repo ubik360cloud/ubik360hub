@@ -544,6 +544,7 @@ export function MailApp({
             onChanged={onChanged}
             act={act}
             inJunk={view.folder === "junk"}
+            inDrafts={view.folder === "drafts"}
             onCompose={(kind, detail, bodyText) => openCompose({ kind, detail, bodyText })}
           />
         ) : (
@@ -557,9 +558,24 @@ export function MailApp({
           mailboxes={boxes}
           onClose={closeCompose}
           onSent={() => {
-            closeCompose();
+            const fromDraft = compose.kind === "draft";
+            if (fromDraft && openId) {
+              // The sent draft is gone from Drafts, so close it together with the composer.
+              const hadCompose = layers.current.includes("compose");
+              closeLayers("compose", "message");
+              if (!hadCompose) setCompose(null);
+              setOpenId(null);
+            } else closeCompose();
             flash("Sent");
-            if (view.folder === "sent") load(view, 1);
+            if (view.folder === "sent" || view.folder === "drafts") load(view, 1);
+          }}
+          onSaved={(draftId) => {
+            flash("Saved to Drafts");
+            if (view.folder === "drafts") {
+              load(view, 1, true);
+              // Saving gives the draft a new id; show the saved version behind the composer.
+              if (compose.kind === "draft") setOpenId(draftId);
+            }
           }}
         />
       )}
