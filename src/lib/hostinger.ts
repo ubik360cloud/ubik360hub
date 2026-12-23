@@ -227,6 +227,18 @@ export const hostinger = {
   deleteMessage: (t: string, id: string, folder: string, uid: string) =>
     call(t, `${fm(id, folder)}/${enc(uid)}`, { method: "DELETE" }).then(() => undefined),
 
+  // Saves a draft in the mailbox's Drafts folder without sending it. Updating replaces the
+  // whole draft, and the draft gets a new uid each time.
+  createDraft: (t: string, id: string, body: Record<string, unknown>) =>
+    call<{ data: { uid: number; folder: string } }>(t, `${mb(id)}/drafts`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }).then((r) => r.data),
+  updateDraft: (t: string, id: string, uid: string, body: Record<string, unknown>) =>
+    call<{ data: { uid: number; folder: string } }>(t, `${mb(id)}/drafts/${enc(uid)}`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }).then((r) => r.data),
   send: (t: string, id: string, body: Record<string, unknown>) =>
     call(t, `${mb(id)}/send`, { method: "POST", body: JSON.stringify(body) }),
 
