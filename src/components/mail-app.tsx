@@ -16,7 +16,9 @@ type Layer = "message" | "menu" | "compose" | "select";
 const FOLDERS: { role: FolderRole; label: string }[] = [
   { role: "inbox", label: "Inbox" },
   { role: "sent", label: "Sent" },
+  { role: "drafts", label: "Drafts" },
   { role: "archive", label: "Archive" },
+  { role: "junk", label: "Junk" },
   { role: "trash", label: "Trash" },
 ];
 
@@ -504,8 +506,8 @@ export function MailApp({
                 view.folder === "trash"
                   ? { a: "inbox", label: "Restore", icon: <InboxIcon /> }
                   : { a: "trash", label: "Trash", icon: <TrashIcon />, danger: true },
-                view.folder === "archive"
-                  ? { a: "inbox", label: "Inbox", icon: <InboxIcon /> }
+                view.folder === "archive" || view.folder === "junk"
+                  ? { a: "inbox", label: view.folder === "junk" ? "Not junk" : "Inbox", icon: <InboxIcon /> }
                   : { a: "archive", label: "Archive", icon: <ArchiveIcon /> },
                 { a: "read", label: "Read", icon: <MailOpenIcon /> },
                 { a: "unread", label: "Unread", icon: <MailDotIcon /> },
@@ -541,6 +543,7 @@ export function MailApp({
             onBack={closeMessage}
             onChanged={onChanged}
             act={act}
+            inJunk={view.folder === "junk"}
             onCompose={(kind, detail, bodyText) => openCompose({ kind, detail, bodyText })}
           />
         ) : (

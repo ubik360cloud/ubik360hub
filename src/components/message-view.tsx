@@ -8,6 +8,7 @@ import {
   DownloadIcon,
   FlagIcon,
   ForwardIcon,
+  InboxIcon,
   MailDotIcon,
   ReplyAllIcon,
   ReplyIcon,
@@ -22,6 +23,8 @@ type Props = {
   onChanged: (id: string, change: { unread?: boolean; flagged?: boolean; removed?: boolean }) => void;
   onCompose: (kind: "reply" | "replyAll" | "forward", detail: MessageDetail, bodyText: string) => void;
   act: (url: string, body: unknown) => Promise<void>;
+  /** The message sits in Junk: offer to move it back to the inbox. */
+  inJunk?: boolean;
 };
 
 // Mail HTML runs in a sandboxed frame with scripts, forms and plugins off and a
@@ -52,7 +55,7 @@ function showsSomething(html: string | undefined): html is string {
   return /\S/.test(text);
 }
 
-export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: Props) {
+export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act, inJunk }: Props) {
   const [data, setData] = useState<{ detail: MessageDetail; body: MessageBody } | null>(null);
   const [error, setError] = useState("");
   const [remote, setRemote] = useState(false);
@@ -131,6 +134,18 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
         >
           <MailDotIcon />
         </button>
+        {inJunk && (
+          <button
+            className={btn}
+            title="Not junk: move to Inbox"
+            onClick={async () => {
+              await act("/api/mail/move", { id, to: "inbox" });
+              onChanged(id, { removed: true });
+            }}
+          >
+            <InboxIcon /> <span className="hidden sm:inline">Not junk</span>
+          </button>
+        )}
         <button
           className={btn}
           title="Archive"
