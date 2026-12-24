@@ -6,7 +6,9 @@ import { bytes, fullAddr, longDate, type MailboxState, postJson, who } from "./u
 
 export type ComposeInit =
   | { kind: "new"; mailbox?: string }
-  | { kind: "reply" | "replyAll" | "forward"; detail: MessageDetail; bodyText: string };
+  | { kind: "reply" | "replyAll" | "forward"; detail: MessageDetail; bodyText: string }
+  /** Opens a saved draft from the Drafts folder to edit, save again or send. */
+  | { kind: "draft"; detail: MessageDetail; bodyText: string };
 
 const MAX_TOTAL = 4 * 1024 * 1024;
 
@@ -28,38 +30,49 @@ export function Composer({
   mailboxes,
   onClose,
   onSent,
+  onSaved,
 }: {
   init: ComposeInit;
   mailboxes: MailboxState[];
   onClose: () => void;
   onSent: () => void;
+  /** Called after a draft is saved to the mailbox's Drafts folder. */
+  onSaved?: (draftId: string) => void;
 }) {
   const sendable = mailboxes.filter((m) => m.connected !== false);
   const start = useMemo(() => {
     if (init.kind === "new") {
-      return { mailbox: init.mailbox ?? sendable[0]?.key ?? "", to: "", cc: "", subject: "", text: "" };
+      return { mailbox: init.mailbox ?? sendable[0]?.key ?? "", to: "", cc: "", bcc: "", subject: "", text: "" };
     }
     const d = init.detail;
+    const list = (a: Address[]) => a.map((x) => x.address).join(", ");
+    if (init.kind === "draft") {
+      return { mailbox: d.mailbox, to: list(d.to), cc: list(d.cc), bcc: list(d.bcc), subject: d.subject, text: init.bodyText };
+    }
     const own = new Set(mailboxes.map((m) => m.address));
     const notMe = (a: Address) => !own.has(a.address.toLowerCase());
     if (init.kind === "forward") {
-      return { mailbox: d.mailbox, to: "", cc: "", subject: prefix("Fwd", d.subject), text: forwardBlock(d, init.bodyText) };
+      return { mailbox: d.mailbox, to: "", cc: "", bcc: "", subject: prefix("Fwd", d.subject), text: forwardBlock(d, init.bodyText) };
     }
     const cc = init.kind === "replyAll" ? [...d.to, ...d.cc].filter(notMe).map((a) => a.address).join(", ") : "";
-    return { mailbox: d.mailbox, to: d.from.address, cc, subject: prefix("Re", d.subject), text: quote(d, init.bodyText) };
+    return { mailbox: d.mailbox, to: d.from.address, cc, bcc: "", subject: prefix("Re", d.subject), text: quote(d, init.bodyText) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const [mailbox, setMailbox] = useState(start.mailbox);
   const [to, setTo] = useState(start.to);
   const [cc, setCc] = useState(start.cc);
-  const [bcc, setBcc] = useState("");
-  const [showCc, setShowCc] = useState(Boolean(start.cc));
+  const [bcc, setBcc] = useState(start.bcc);
+  const [showCc, setShowCc] = useState(Boolean(start.cc || start.bcc));
   const [subject, setSubject] = useState(start.subject);
   const [text, setText] = useState(start.text);
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  // The saved draft this composer edits. Saving gives the draft a new id, so it is kept here.
+  const [draftId, setDraftId] = useState(init.kind === "draft" ? init.detail.id : "");
+  const [saving, setSaving] = useState(false);
+  const [savedAt, setSavedAt] = useState<Date | null>(null);
   const [ai, setAi] = useState({
     open: false,
     instruction: "",
@@ -75,6 +88,23 @@ export function Composer({
   const total = files.reduce((n, f) => n + f.size, 0);
   const isReply = init.kind === "reply" || init.kind === "replyAll";
   const lockedMailbox = init.kind !== "new";
+  const canSaveDraft = init.kind === "new" || init.kind === "draft";
+  const draftHadFiles = init.kind === "draft" && init.detail.attachments.some((a) => !a.inline);
+
+  async function saveDraft() {
+    setSaving(true);
+    setError("");
+    try {
+      const res = await postJson<{ id: string }>("/api/mail/draft", { mailbox, to, cc, bcc, subject, text, draftId });
+      setDraftId(res.id);
+      setSavedAt(new Date());
+      onSaved?.(res.id);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
 
   function addFiles(list: FileList | null) {
     if (!list) return;
@@ -119,6 +149,7 @@ export function Composer({
     form.set("nonce", nonce.current);
     if (isReply) form.set("replyTo", (init as { detail: MessageDetail }).detail.id);
     if (init.kind === "forward") form.set("forwardOf", init.detail.id);
+    if (draftId) form.set("draftId", draftId);
     for (const f of files) form.append("files", f);
     try {
       const res = await fetch("/api/mail/send", { method: "POST", body: form });
@@ -142,9 +173,15 @@ export function Composer({
             <CloseIcon />
           </button>
           <h2 className="font-serif text-lg">
-            {init.kind === "new" ? "New message" : init.kind === "forward" ? "Forward" : "Reply"}
+            {init.kind === "new" ? "New message" : init.kind === "draft" ? "Draft" : init.kind === "forward" ? "Forward" : "Reply"}
           </h2>
           <div className="flex-1" />
+          {savedAt && !saving && <span className="hidden text-xs text-neutral-500 sm:inline">Saved to Drafts</span>}
+          {canSaveDraft && (
+            <button onClick={saveDraft} disabled={saving || sending || !mailbox} className="rounded-md px-3 py-1.5 text-sm hover:bg-black/5 disabled:opacity-60">
+              {saving ? "Saving…" : "Save draft"}
+            </button>
+          )}
           <button onClick={send} disabled={sending || !to.trim() || !mailbox} className="btn-primary text-sm">
             {sending ? "Sending…" : "Send"}
           </button>
@@ -275,6 +312,13 @@ export function Composer({
           placeholder={`Write to ${init.kind === "new" ? "someone" : who(init.detail.from)}…`}
           autoFocus={init.kind === "new"}
         />
+        {canSaveDraft && (files.length > 0 || draftHadFiles) && (
+          <p className="px-5 pb-2 text-xs text-neutral-500">
+            {draftHadFiles
+              ? "This draft has files the hub can't carry over yet: saving or sending it here keeps the text only. Add the files again to send them."
+              : "Save draft keeps the text only. Files you add here go out when you tap Send."}
+          </p>
+        )}
         {error && <p className="px-5 pb-3 text-sm text-brand">{error}</p>}
       </div>
     </div>

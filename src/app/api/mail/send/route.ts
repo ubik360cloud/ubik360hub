@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { mailboxByKey } from "@/lib/config";
 import { fail, guard } from "@/lib/http";
-import { sendMessage } from "@/lib/mail";
+import { discardDraft, sendMessage } from "@/lib/mail";
 import type { Address, OutgoingAttachment } from "@/lib/types";
 import { parseId } from "@/lib/types";
 
@@ -60,7 +60,18 @@ export async function POST(request: Request) {
       { mailbox, to, cc, bcc, subject, text, attachments, replyTo, forwardOf },
       `hub-send/${nonce}`,
     );
-    return NextResponse.json({ ok: true });
+    // Sending a draft removes it from Drafts. The mail has already gone, so a failure here
+    // only leaves the draft behind; it doesn't make the send fail.
+    const draftRef = parseId(String(form.get("draftId") ?? ""));
+    let draftLeft = false;
+    if (draftRef && draftRef.mailbox === mailbox) {
+      try {
+        await discardDraft(mailbox, draftRef.folder, draftRef.uid);
+      } catch {
+        draftLeft = true;
+      }
+    }
+    return NextResponse.json({ ok: true, draftLeft });
   } catch (e) {
     return fail(e);
   }

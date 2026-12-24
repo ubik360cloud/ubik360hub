@@ -16,7 +16,9 @@ type Layer = "message" | "menu" | "compose" | "select";
 const FOLDERS: { role: FolderRole; label: string }[] = [
   { role: "inbox", label: "Inbox" },
   { role: "sent", label: "Sent" },
+  { role: "drafts", label: "Drafts" },
   { role: "archive", label: "Archive" },
+  { role: "junk", label: "Junk" },
   { role: "trash", label: "Trash" },
 ];
 
@@ -504,8 +506,8 @@ export function MailApp({
                 view.folder === "trash"
                   ? { a: "inbox", label: "Restore", icon: <InboxIcon /> }
                   : { a: "trash", label: "Trash", icon: <TrashIcon />, danger: true },
-                view.folder === "archive"
-                  ? { a: "inbox", label: "Inbox", icon: <InboxIcon /> }
+                view.folder === "archive" || view.folder === "junk"
+                  ? { a: "inbox", label: view.folder === "junk" ? "Not junk" : "Inbox", icon: <InboxIcon /> }
                   : { a: "archive", label: "Archive", icon: <ArchiveIcon /> },
                 { a: "read", label: "Read", icon: <MailOpenIcon /> },
                 { a: "unread", label: "Unread", icon: <MailDotIcon /> },
@@ -541,6 +543,8 @@ export function MailApp({
             onBack={closeMessage}
             onChanged={onChanged}
             act={act}
+            inJunk={view.folder === "junk"}
+            inDrafts={view.folder === "drafts"}
             onCompose={(kind, detail, bodyText) => openCompose({ kind, detail, bodyText })}
           />
         ) : (
@@ -554,9 +558,24 @@ export function MailApp({
           mailboxes={boxes}
           onClose={closeCompose}
           onSent={() => {
-            closeCompose();
+            const fromDraft = compose.kind === "draft";
+            if (fromDraft && openId) {
+              // The sent draft is gone from Drafts, so close it together with the composer.
+              const hadCompose = layers.current.includes("compose");
+              closeLayers("compose", "message");
+              if (!hadCompose) setCompose(null);
+              setOpenId(null);
+            } else closeCompose();
             flash("Sent");
-            if (view.folder === "sent") load(view, 1);
+            if (view.folder === "sent" || view.folder === "drafts") load(view, 1);
+          }}
+          onSaved={(draftId) => {
+            flash("Saved to Drafts");
+            if (view.folder === "drafts") {
+              load(view, 1, true);
+              // Saving gives the draft a new id; show the saved version behind the composer.
+              if (compose.kind === "draft") setOpenId(draftId);
+            }
           }}
         />
       )}

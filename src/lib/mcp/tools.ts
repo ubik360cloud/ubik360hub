@@ -14,14 +14,14 @@ import {
   listMessages,
   mailboxStatuses,
   moveToFolder,
-  sendMessage,
   saveDraft,
+  sendMessage,
 } from "../mail";
 import type { Address, FolderRole, MessageSummary } from "../types";
 import { parseId } from "../types";
 
 // The tools Claude gets through the connector. Reading never marks mail as read.
-// Claude can reply, send, save drafts (never sent), make folders, move mail between folders, mark it read or unread,
+// Claude can reply, send, save drafts, make folders, move mail between folders, mark it read or unread,
 // and delete it. Deleting moves mail to Trash; only mail already in Trash can be deleted for
 // good. Claude asks Jose before each send and each delete; the hub only carries them out.
 
@@ -34,7 +34,6 @@ const mailboxKeys = MAILBOXES.map((m) => m.key);
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const SEND = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
 const ORGANIZE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
-const DRAFT = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
 const DELETE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 const ids = { type: "array", items: { type: "string" }, minItems: 1, maxItems: 500, description: "Message ids from search_messages." };
 
@@ -59,7 +58,7 @@ export const TOOLS = [
         folder: {
           type: "string",
           default: "inbox",
-          description: "inbox, sent, archive, junk, trash, or the name or path of any folder from list_folders.",
+          description: "inbox, sent, drafts, archive, junk, trash, or the name or path of any folder from list_folders.",
         },
         since: { type: "string", description: "Only mail received on or after this day, YYYY-MM-DD." },
         unread_only: { type: "boolean", default: false },
@@ -148,21 +147,22 @@ export const TOOLS = [
     name: "save_draft",
     title: "Save a draft",
     description:
-      "Saves a new email, unsent, in the Drafts folder of one of the hub's mailboxes, so the owner can review it and send it from a mail client. It never sends anything. Mail from 360 Print Studio mailboxes is signed Manny Torres and must not carry Jose's real name. jose@ouner.io can't keep drafts.",
+      "Saves an email as a draft in a mailbox's Drafts folder without sending it, so the owner can open it in the hub, edit it and send it. Nothing is delivered. Drafts in 360 Print Studio mailboxes are signed and sent as Manny Torres and must not carry Jose's real name. To change a draft saved earlier, pass its id as replace_id; the draft gets a new id each time it is saved.",
     inputSchema: {
       type: "object",
       properties: {
-        from_mailbox: { type: "string", enum: mailboxKeys },
-        to: { type: "array", items: { type: "string" }, minItems: 1 },
+        mailbox: { type: "string", enum: mailboxKeys, description: "The mailbox the draft will be sent from." },
+        to: { type: "array", items: { type: "string" } },
         cc: { type: "array", items: { type: "string" } },
         bcc: { type: "array", items: { type: "string" } },
         subject: { type: "string" },
-        text: { type: "string" },
+        text: { type: "string", description: "The body, plain text, with its sign-off." },
+        replace_id: { type: "string", description: "Optional: the id of a draft in this mailbox's Drafts folder to replace." },
       },
-      required: ["from_mailbox", "to", "subject", "text"],
+      required: ["mailbox", "subject", "text"],
       additionalProperties: false,
     },
-    annotations: DRAFT,
+    annotations: ORGANIZE,
   },
   {
     name: "list_folders",
@@ -517,22 +517,27 @@ export async function callTool(name: string, args: Json): Promise<ToolResult> {
       }
 
       case "save_draft": {
-        const key = String(args.from_mailbox ?? "");
+        const key = String(args.mailbox ?? "");
         const m = mailboxByKey(key);
-        if (!m) return err("Pick from_mailbox from list_mailboxes.");
+        if (!m) return err("Pick mailbox from list_mailboxes.");
         if (!isConfigured(m)) return err(`${m.address} isn't connected to the hub yet.`);
-        if (m.source.kind === "ouner") return err(`${m.address} can't keep drafts in the hub.`);
+        if (m.source.kind === "ouner") return err(`${m.address} can't keep drafts yet.`);
         const to = addresses(args.to, "to");
         const cc = addresses(args.cc, "cc");
         const bcc = addresses(args.bcc, "bcc");
-        if (to.length === 0) return err("Add at least one recipient.");
         const subject = (str(args.subject, 500) ?? "").trim();
         const text = str(args.text)?.trim() ?? "";
-        if (!text) return err("The message is empty.");
+        if (!text && !subject) return err("The draft is empty.");
         const problem = penNameProblem(key, `${subject}\n${text}`);
         if (problem) return err(problem);
-        const saved = await saveDraft({ mailbox: key, to, cc, bcc, subject, text, attachments: [] });
-        return ok({ saved: true, sent: false, mailbox: m.address, folder: saved.folder, uid: saved.uid, as: senderFor(m).name, to: to.map(show), cc: cc.map(show), bcc: bcc.map(show), subject });
+        let replace: { folder: string; uid: string } | undefined;
+        if (args.replace_id !== undefined) {
+          const ref = parseId(String(args.replace_id));
+          if (!ref || ref.mailbox !== key) return err("replace_id must be a draft id from this mailbox.");
+          replace = { folder: ref.folder, uid: ref.uid };
+        }
+        const saved = await saveDraft({ mailbox: key, to, cc, bcc, subject, text, replace });
+        return ok({ saved: true, sent: false, id: saved.id, mailbox: m.address, folder: saved.folder, to: to.map(show), cc: cc.map(show), bcc: bcc.map(show), subject });
       }
 
       case "list_folders": {

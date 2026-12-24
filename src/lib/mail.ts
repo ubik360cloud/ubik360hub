@@ -433,31 +433,68 @@ export async function sendMessage(msg: OutgoingMessage, idempotencyKey: string) 
   folderCache.delete(m.key);
 }
 
+// ---------- Drafts ----------
+
+export type DraftInput = {
+  mailbox: string;
+  to: Address[];
+  cc: Address[];
+  bcc: Address[];
+  subject: string;
+  text: string;
+  html?: string;
+  /** Files to put on the draft, base64-encoded (e.g. the invoice PDF the 360PS admin hands over). */
+  attachments?: { filename: string; contentType: string; content: string }[];
+  /** The draft being replaced, when editing one: its folder and uid. */
+  replace?: { folder: string; uid: string };
+};
+
 /**
- * Saves a message to the mailbox's Drafts folder, unsent, for the owner to review and send
- * from a mail client. Hostinger mailboxes only.
+ * Saves a draft in the mailbox's own Drafts folder; nothing is sent. Editing replaces the old
+ * draft, and the saved draft gets a new uid, so the returned id is the one to use next.
  */
-export async function saveDraft(msg: OutgoingMessage): Promise<{ uid: string; folder: string }> {
-  const m = mustGet(msg.mailbox);
-  if (m.source.kind === "ouner") throw new Error(`${m.address} can't keep drafts in the hub.`);
+export async function saveDraft(d: DraftInput): Promise<{ id: string; folder: string; uid: string }> {
+  const m = mustGet(d.mailbox);
+  if (m.source.kind === "ouner") throw new Error(`${m.address} can't keep drafts in the hub yet.`);
   const { token, id } = await hctx(m);
-  const r = await hostinger.createDraft(token, id, {
-    to: msg.to.map((a) => a.address),
-    cc: msg.cc.map((a) => a.address),
-    bcc: msg.bcc.map((a) => a.address),
+  const body = {
+    to: d.to.map((a) => a.address),
+    cc: d.cc.map((a) => a.address),
+    bcc: d.bcc.map((a) => a.address),
     displayName: usesPenName(m) ? senderFor(m).name : process.env.HUB_DISPLAY_NAME || senderFor(m).name,
-    subject: msg.subject,
-    text: msg.text,
-    html: msg.html,
-    attachments: msg.attachments.map((a) => ({
-      filename: a.filename,
-      content: a.content,
-      contentType: a.contentType,
-      encoding: "base64",
-    })),
-  });
+    subject: d.subject,
+    text: d.text,
+    ...(d.html ? { html: d.html } : {}),
+    ...(d.attachments?.length
+      ? {
+          attachments: d.attachments.map((f) => ({
+            filename: f.filename,
+            content: f.content,
+            contentType: f.contentType,
+            encoding: "base64",
+          })),
+        }
+      : {}),
+  };
+  const drafts = await folderPath(m, "drafts");
+  const saved =
+    d.replace && drafts && d.replace.folder === drafts
+      ? await hostinger.updateDraft(token, id, d.replace.uid, body)
+      : await hostinger.createDraft(token, id, body);
   folderCache.delete(m.key);
-  return { uid: String(r.uid ?? ""), folder: String(r.folder ?? "Drafts") };
+  const uid = String(saved.uid);
+  return { id: makeId(m.key, saved.folder, uid), folder: saved.folder, uid };
+}
+
+/** Removes a draft once it has been sent. Only touches mail in the mailbox's Drafts folder. */
+export async function discardDraft(key: string, folder: string, uid: string): Promise<void> {
+  const m = mustGet(key);
+  if (m.source.kind === "ouner") return;
+  const drafts = await folderPath(m, "drafts");
+  if (!drafts || folder !== drafts) return;
+  const { token, id } = await hctx(m);
+  await hostinger.deleteMessage(token, id, folder, uid);
+  folderCache.delete(m.key);
 }
 
 // ---------- Conversation reading for Write with AI ----------

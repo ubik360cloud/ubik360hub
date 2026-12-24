@@ -2,58 +2,56 @@ import { NextResponse } from "next/server";
 import { mailboxByKey } from "@/lib/config";
 import { fail, guard } from "@/lib/http";
 import { saveDraft } from "@/lib/mail";
-import type { Address, OutgoingAttachment } from "@/lib/types";
+import type { Address } from "@/lib/types";
+import { parseId } from "@/lib/types";
 
-// Saves a new email, unsent, in a mailbox's Drafts folder. Used by /drafts/receive, which
-// takes drafts handed over by the 360 Print Studio admin ("Save draft with PDF").
-// Signed-in, same-origin only, like the send route. It never sends anything.
-
-const MAX_TOTAL = 4 * 1024 * 1024; // Vercel caps a request at 4.5 MB.
 const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 
-function list(v: unknown): Address[] {
-  return (Array.isArray(v) ? v : [])
-    .map((x) => String(x ?? "").trim())
+function parseList(v: unknown): Address[] {
+  return (Array.isArray(v) ? v.join(",") : String(v ?? ""))
+    .split(/[,;\n]/)
+    .map((s) => s.trim())
     .filter(Boolean)
-    .map((address) => ({ address }));
+    .map((s) => {
+      const m = s.match(/^(.*)<([^>]+)>$/);
+      return m ? { name: m[1].trim().replace(/^"|"$/g, "") || undefined, address: m[2].trim() } : { address: s };
+    });
 }
 
+// Saves (or replaces) a draft in the mailbox's Drafts folder. Nothing is sent.
 export async function POST(request: Request) {
   const blocked = await guard(request, { write: true });
   if (blocked) return blocked;
   try {
-    const body = (await request.json()) as Record<string, unknown>;
-    const mailbox = String(body.mailbox ?? "");
-    const m = mailboxByKey(mailbox);
-    if (!m) return fail(new Error("Pick the mailbox to save the draft in."), 400);
-    if (m.source.kind === "ouner") return fail(new Error(`${m.address} can't keep drafts in the hub.`), 400);
-    const to = list(body.to);
-    const cc = list(body.cc);
-    const bad = [...to, ...cc].find((a) => !EMAIL.test(a.address));
+    const b = (await request.json()) as Record<string, unknown>;
+    const mailbox = String(b.mailbox ?? "");
+    if (!mailboxByKey(mailbox)) return fail(new Error("Pick the mailbox for this draft."), 400);
+    const to = parseList(b.to);
+    const cc = parseList(b.cc);
+    const bcc = parseList(b.bcc);
+    const bad = [...to, ...cc, ...bcc].find((a) => !EMAIL.test(a.address));
     if (bad) return fail(new Error(`"${bad.address}" isn't an email address.`), 400);
-    if (to.length === 0) return fail(new Error("Add at least one recipient."), 400);
-    const subject = String(body.subject ?? "").slice(0, 500);
-    const text = String(body.text ?? "");
-    const html = typeof body.html === "string" && body.html ? body.html : undefined;
-    if (!text.trim() && !html) return fail(new Error("The message is empty."), 400);
-
-    const attachments: OutgoingAttachment[] = [];
-    let total = 0;
-    for (const a of Array.isArray(body.attachments) ? body.attachments : []) {
-      const x = a as Record<string, unknown>;
-      const content = String(x?.content ?? "");
-      if (!content) continue;
-      total += Math.floor((content.length * 3) / 4);
-      if (total > MAX_TOTAL) return fail(new Error("Files over 4 MB in total can't be saved from here yet."), 413);
-      attachments.push({
-        filename: String(x.filename ?? "attachment").slice(0, 200),
-        contentType: String(x.contentType ?? "application/octet-stream"),
-        content,
-      });
-    }
-
-    const saved = await saveDraft({ mailbox, to, cc, bcc: [], subject, text, html, attachments });
-    return NextResponse.json({ ok: true, mailbox: m.address, folder: saved.folder, uid: saved.uid });
+    const files = Array.isArray(b.attachments) ? (b.attachments as Record<string, unknown>[]) : [];
+    const attachments = files.map((f) => ({
+      filename: String(f.filename ?? "file").slice(0, 200),
+      contentType: String(f.contentType ?? "application/octet-stream"),
+      content: String(f.content ?? ""),
+    }));
+    const bytes = attachments.reduce((n, f) => n + Math.floor((f.content.length * 3) / 4), 0);
+    if (bytes > 4 * 1024 * 1024) return fail(new Error("Files on a draft can add up to 4 MB at most."), 400);
+    const ref = parseId(String(b.draftId ?? ""));
+    const saved = await saveDraft({
+      mailbox,
+      to,
+      cc,
+      bcc,
+      subject: String(b.subject ?? "").slice(0, 500),
+      text: String(b.text ?? ""),
+      html: typeof b.html === "string" && b.html ? b.html : undefined,
+      attachments,
+      replace: ref && ref.mailbox === mailbox ? { folder: ref.folder, uid: ref.uid } : undefined,
+    });
+    return NextResponse.json({ ok: true, id: saved.id, mailbox, folder: saved.folder, uid: saved.uid });
   } catch (e) {
     return fail(e);
   }

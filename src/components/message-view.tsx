@@ -8,6 +8,8 @@ import {
   DownloadIcon,
   FlagIcon,
   ForwardIcon,
+  InboxIcon,
+  PencilIcon,
   MailDotIcon,
   ReplyAllIcon,
   ReplyIcon,
@@ -20,8 +22,12 @@ type Props = {
   mailbox?: MailboxLite;
   onBack: () => void;
   onChanged: (id: string, change: { unread?: boolean; flagged?: boolean; removed?: boolean }) => void;
-  onCompose: (kind: "reply" | "replyAll" | "forward", detail: MessageDetail, bodyText: string) => void;
+  onCompose: (kind: "reply" | "replyAll" | "forward" | "draft", detail: MessageDetail, bodyText: string) => void;
   act: (url: string, body: unknown) => Promise<void>;
+  /** The message sits in Junk: offer to move it back to the inbox. */
+  inJunk?: boolean;
+  /** The message sits in Drafts: offer to edit and send it. */
+  inDrafts?: boolean;
 };
 
 // Mail HTML runs in a sandboxed frame with scripts, forms and plugins off and a
@@ -39,7 +45,20 @@ function textToHtml(text: string): string {
   return `<pre style="font:inherit;margin:0">${linked}</pre>`;
 }
 
-export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: Props) {
+// Some mail carries an HTML part with nothing visible in it next to the real plain text
+// (seen on plain-text mail in Sent). Showing that empty HTML left the
+// message blank, so HTML is used only when it shows something.
+function showsSomething(html: string | undefined): html is string {
+  if (!html) return false;
+  if (/<(img|table|hr|svg)\b/i.test(html)) return true;
+  const text = html
+    .replace(/<(style|script|head|title)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;|&#160;/gi, " ");
+  return /\S/.test(text);
+}
+
+export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act, inJunk, inDrafts }: Props) {
   const [data, setData] = useState<{ detail: MessageDetail; body: MessageBody } | null>(null);
   const [error, setError] = useState("");
   const [remote, setRemote] = useState(false);
@@ -68,14 +87,30 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
   const hasRemote = useMemo(() => /\b(src|background)=["']?https?:/i.test(data?.body.html ?? ""), [data]);
   const doc = useMemo(() => {
     if (!data) return "";
-    const html = data.body.html ?? textToHtml(data.body.text ?? "");
+    const html = showsSomething(data.body.html) ? data.body.html : textToHtml(data.body.text ?? "");
     return frameDoc(html, remote);
   }, [data, remote]);
 
   if (error) return <div className="p-6 text-sm text-brand">{error}</div>;
   if (!data) return <div className="p-6 text-sm text-neutral-500">Opening…</div>;
   const d = data.detail;
-  const plain = data.body.text ?? (data.body.html ?? "").replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ");
+  const plain = data.body.text?.trim() ? data.body.text : (data.body.html ?? "").replace(/<style[\s\S]*?<\/style>|<[^>]+>/g, " ").replace(/\s+/g, " ");
+  // A draft keeps its line breaks when it opens in the editor, also when it only has an HTML part.
+  const draftText = data.body.text?.trim()
+    ? data.body.text
+    : (data.body.html ?? "")
+        .replace(/<style[\s\S]*?<\/style>|<script[\s\S]*?<\/script>/gi, "")
+        .replace(/<br\s*\/?>/gi, "\n")
+        .replace(/<\/(p|div|li|h[1-6])>/gi, "\n")
+        .replace(/<[^>]+>/g, "")
+        .replace(/&nbsp;/g, " ")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&amp;/g, "&")
+        .replace(/\n{3,}/g, "\n\n")
+        .trim();
   const files = d.attachments.filter((a) => !a.inline || !a.contentId);
 
   // 44px tap targets with 24px icons drawn at their own size, so they stay sharp on the iPhone.
@@ -86,6 +121,11 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
         <button onClick={onBack} className={`${btn} md:hidden`} aria-label="Back">
           <BackIcon />
         </button>
+        {inDrafts && (
+          <button className={`${btn} text-brand`} onClick={() => onCompose("draft", d, draftText)} title="Edit draft">
+            <PencilIcon /> <span className="hidden sm:inline">Edit draft</span>
+          </button>
+        )}
         <button className={btn} onClick={() => onCompose("reply", d, plain)} title="Reply">
           <ReplyIcon /> <span className="hidden sm:inline">Reply</span>
         </button>
@@ -118,6 +158,18 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act }: 
         >
           <MailDotIcon />
         </button>
+        {inJunk && (
+          <button
+            className={btn}
+            title="Not junk: move to Inbox"
+            onClick={async () => {
+              await act("/api/mail/move", { id, to: "inbox" });
+              onChanged(id, { removed: true });
+            }}
+          >
+            <InboxIcon /> <span className="hidden sm:inline">Not junk</span>
+          </button>
+        )}
         <button
           className={btn}
           title="Archive"
