@@ -1,0 +1,48 @@
+import { NextResponse } from "next/server";
+import { mailboxByKey } from "@/lib/config";
+import { fail, guard } from "@/lib/http";
+import { saveDraft } from "@/lib/mail";
+import type { Address } from "@/lib/types";
+import { parseId } from "@/lib/types";
+
+const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
+
+function parseList(v: unknown): Address[] {
+  return String(v ?? "")
+    .split(/[,;\n]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((s) => {
+      const m = s.match(/^(.*)<([^>]+)>$/);
+      return m ? { name: m[1].trim().replace(/^"|"$/g, "") || undefined, address: m[2].trim() } : { address: s };
+    });
+}
+
+// Saves (or replaces) a draft in the mailbox's Drafts folder. Nothing is sent.
+export async function POST(request: Request) {
+  const blocked = await guard(request, { write: true });
+  if (blocked) return blocked;
+  try {
+    const b = (await request.json()) as Record<string, unknown>;
+    const mailbox = String(b.mailbox ?? "");
+    if (!mailboxByKey(mailbox)) return fail(new Error("Pick the mailbox for this draft."), 400);
+    const to = parseList(b.to);
+    const cc = parseList(b.cc);
+    const bcc = parseList(b.bcc);
+    const bad = [...to, ...cc, ...bcc].find((a) => !EMAIL.test(a.address));
+    if (bad) return fail(new Error(`"${bad.address}" isn't an email address.`), 400);
+    const ref = parseId(String(b.draftId ?? ""));
+    const saved = await saveDraft({
+      mailbox,
+      to,
+      cc,
+      bcc,
+      subject: String(b.subject ?? "").slice(0, 500),
+      text: String(b.text ?? ""),
+      replace: ref && ref.mailbox === mailbox ? { folder: ref.folder, uid: ref.uid } : undefined,
+    });
+    return NextResponse.json({ ok: true, id: saved.id });
+  } catch (e) {
+    return fail(e);
+  }
+}
