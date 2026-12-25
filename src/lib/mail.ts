@@ -10,6 +10,7 @@ import type {
   MessageBody,
   MessageDetail,
   MessageSummary,
+  OutgoingAttachment,
   OutgoingMessage,
 } from "./types";
 import { makeId } from "./types";
@@ -242,6 +243,30 @@ export async function getMessage(
     },
     body: { text: body.text ?? undefined, html: body.html ?? undefined },
   };
+}
+
+/**
+ * The files on a saved draft, read back as attachments, so an edit, a save or a send keeps
+ * them. `keep` names the files (by file name) that are still wanted. Only a message in a
+ * Drafts folder gives up its files this way.
+ */
+export async function draftAttachments(key: string, folder: string, uid: string, keep: string[]): Promise<OutgoingAttachment[]> {
+  if (!keep.length) return [];
+  if (!/draft/i.test(folder)) throw new Error("Files can only be carried over from a draft.");
+  const { detail } = await getMessage(key, folder, uid);
+  const wanted = new Set(keep);
+  const out: OutgoingAttachment[] = [];
+  for (const a of detail.attachments) {
+    if ((a.inline && a.contentId) || !wanted.has(a.filename)) continue;
+    const res = await getAttachment(key, folder, uid, a.id);
+    if (!res.ok) throw new Error(`Couldn't read ${a.filename} from the draft. Nothing was sent or saved.`);
+    out.push({
+      filename: a.filename,
+      contentType: a.contentType || res.headers.get("content-type") || "application/octet-stream",
+      content: Buffer.from(await res.arrayBuffer()).toString("base64"),
+    });
+  }
+  return out;
 }
 
 export async function getAttachment(key: string, folder: string, uid: string, attachmentId: string) {

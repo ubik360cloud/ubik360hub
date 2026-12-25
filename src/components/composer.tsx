@@ -9,7 +9,7 @@ export type ComposeInit =
   | { kind: "new"; mailbox?: string }
   | { kind: "reply" | "replyAll" | "forward"; detail: MessageDetail; bodyText: string }
   /** Opens a saved draft from the Drafts folder to edit, save again or send. */
-  | { kind: "draft"; detail: MessageDetail; bodyText: string };
+  | { kind: "draft"; detail: MessageDetail; bodyText: string; bodyHtml?: string };
 
 const MAX_TOTAL = 4 * 1024 * 1024;
 
@@ -70,7 +70,12 @@ export function Composer({
   const [files, setFiles] = useState<File[]>([]);
   // The formatted (HTML) version of the message, when Jose pastes formatted content or writes HTML.
   // null means a plain-text email.
-  const [html, setHtml] = useState<string | null>(null);
+  // A draft saved with a formatted body (like an invoice email) opens with that body.
+  const [html, setHtml] = useState<string | null>(init.kind === "draft" && init.bodyHtml?.trim() ? init.bodyHtml : null);
+  // Files already on the draft: kept unless removed here, and read back from the mailbox when it is saved or sent.
+  const [draftFiles, setDraftFiles] = useState(
+    init.kind === "draft" ? init.detail.attachments.filter((a) => !(a.inline && a.contentId)) : [],
+  );
   const [htmlSource, setHtmlSource] = useState(false);
   const [htmlOffer, setHtmlOffer] = useState(false);
   const [sending, setSending] = useState(false);
@@ -91,11 +96,10 @@ export function Composer({
   const fileInput = useRef<HTMLInputElement>(null);
   const textRef = useRef<HTMLTextAreaElement>(null);
 
-  const total = files.reduce((n, f) => n + f.size, 0);
+  const total = files.reduce((n, f) => n + f.size, 0) + draftFiles.reduce((n, f) => n + f.size, 0);
   const isReply = init.kind === "reply" || init.kind === "replyAll";
   const lockedMailbox = init.kind !== "new";
   const canSaveDraft = init.kind === "new" || init.kind === "draft";
-  const draftHadFiles = init.kind === "draft" && init.detail.attachments.some((a) => !a.inline);
 
   async function saveDraft() {
     setSaving(true);
@@ -110,6 +114,7 @@ export function Composer({
         text,
         html: finalHtml() ?? undefined,
         draftId,
+        keepDraftFiles: draftFiles.map((f) => f.filename),
       });
       setDraftId(res.id);
       setSavedAt(new Date());
@@ -221,6 +226,7 @@ export function Composer({
     if (isReply) form.set("replyTo", (init as { detail: MessageDetail }).detail.id);
     if (init.kind === "forward") form.set("forwardOf", init.detail.id);
     if (draftId) form.set("draftId", draftId);
+    for (const f of draftFiles) form.append("keepDraftFile", f.filename);
     for (const f of files) form.append("files", f);
     try {
       const res = await fetch("/api/mail/send", { method: "POST", body: form });
@@ -427,8 +433,17 @@ export function Composer({
           </p>
         )}
 
-        {files.length > 0 && (
+        {(files.length > 0 || draftFiles.length > 0) && (
           <ul className="mx-4 mb-2 flex flex-wrap gap-2">
+            {draftFiles.map((f) => (
+              <li key={`draft-${f.id}`} className="flex items-center gap-2 rounded-md border border-line px-2 py-1 text-xs">
+                <span className="max-w-[12rem] truncate">{f.filename}</span>
+                <span className="text-neutral-500">{bytes(f.size)}</span>
+                <button onClick={() => setDraftFiles(draftFiles.filter((x) => x.id !== f.id))} aria-label={`Remove ${f.filename}`}>
+                  <CloseIcon className="h-3.5 w-3.5" />
+                </button>
+              </li>
+            ))}
             {files.map((f, i) => (
               <li key={`${f.name}-${i}`} className="flex items-center gap-2 rounded-md border border-line px-2 py-1 text-xs">
                 <span className="max-w-[12rem] truncate">{f.name}</span>
@@ -452,12 +467,8 @@ export function Composer({
           placeholder={`Write to ${init.kind === "new" ? "someone" : who(init.detail.from)}…`}
           autoFocus={init.kind === "new"}
         />
-        {canSaveDraft && (files.length > 0 || draftHadFiles) && (
-          <p className="px-5 pb-2 text-xs text-neutral-500">
-            {draftHadFiles
-              ? "This draft has files the hub can't carry over yet: saving or sending it here keeps the text only. Add the files again to send them."
-              : "Save draft keeps the text only. Files you add here go out when you tap Send."}
-          </p>
+        {canSaveDraft && files.length > 0 && (
+          <p className="px-5 pb-2 text-xs text-neutral-500">Save draft doesn't keep files you add here yet. They go out when you tap Send.</p>
         )}
         {error && <p className="px-5 pb-3 text-sm text-brand">{error}</p>}
       </div>
