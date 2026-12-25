@@ -1,5 +1,6 @@
 "use client";
-import { useMemo, useRef, useState } from "react";
+import { type ClipboardEvent, useMemo, useRef, useState } from "react";
+import { cleanHtml, looksLikeHtmlSource, quoteToHtml, textToHtml } from "@/lib/html";
 import type { Address, MessageDetail } from "@/lib/types";
 import { ClipIcon, CloseIcon, SparkIcon } from "./icons";
 import { bytes, fullAddr, longDate, type MailboxState, postJson, who } from "./ui";
@@ -67,6 +68,11 @@ export function Composer({
   const [subject, setSubject] = useState(start.subject);
   const [text, setText] = useState(start.text);
   const [files, setFiles] = useState<File[]>([]);
+  // The formatted (HTML) version of the message, when Jose pastes formatted content or writes HTML.
+  // null means a plain-text email.
+  const [html, setHtml] = useState<string | null>(null);
+  const [htmlSource, setHtmlSource] = useState(false);
+  const [htmlOffer, setHtmlOffer] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
   // The saved draft this composer edits. Saving gives the draft a new id, so it is kept here.
@@ -95,7 +101,16 @@ export function Composer({
     setSaving(true);
     setError("");
     try {
-      const res = await postJson<{ id: string }>("/api/mail/draft", { mailbox, to, cc, bcc, subject, text, draftId });
+      const res = await postJson<{ id: string }>("/api/mail/draft", {
+        mailbox,
+        to,
+        cc,
+        bcc,
+        subject,
+        text,
+        html: finalHtml() ?? undefined,
+        draftId,
+      });
       setDraftId(res.id);
       setSavedAt(new Date());
       onSaved?.(res.id);
@@ -104,6 +119,60 @@ export function Composer({
     } finally {
       setSaving(false);
     }
+  }
+
+  /** What was typed above the quoted reply or forward, and the quote itself. */
+  function splitQuote(t: string) {
+    const own = t.split(/\n\nOn .+ wrote:\n|\n\n---------- Forwarded message/)[0];
+    return { own, quoted: t.slice(own.length) };
+  }
+
+  /** The HTML body to send: the formatted part, then the quoted history, if any. */
+  function finalHtml(): string | null {
+    if (html === null || !html.trim()) return null;
+    return cleanHtml(html) + quoteToHtml(splitQuote(text).quoted);
+  }
+
+  function plainFromHtml(h: string): string {
+    const doc = new DOMParser().parseFromString(h, "text/html");
+    doc.querySelectorAll("style,script,head").forEach((n) => n.remove());
+    doc.querySelectorAll("br").forEach((n) => n.replaceWith("\n"));
+    doc.querySelectorAll("p,div,tr,h1,h2,h3,h4,li,table").forEach((n) => n.append("\n"));
+    doc.querySelectorAll("a[href]").forEach((a) => {
+      const href = a.getAttribute("href") ?? "";
+      if (/^https?:/i.test(href) && !a.textContent?.includes(href)) a.append(` (${href})`);
+    });
+    return (doc.body.textContent ?? "").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  }
+
+  /** Keeps the formatting of pasted rich content (e.g. the admin tool's invoice email). */
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const rich = e.clipboardData.getData("text/html");
+    const plain = e.clipboardData.getData("text/plain");
+    if (rich && /<(table|div|p|span|a|b|strong|img|td|h\d)\b/i.test(rich)) {
+      e.preventDefault();
+      const cleaned = cleanHtml(rich);
+      const { own, quoted } = splitQuote(text);
+      setHtml((prev) => (prev ? prev + cleaned : own.trim() ? textToHtml(own) + cleaned : cleaned));
+      setText(`${own.trim() ? own.trim() + "\n\n" : ""}${plain || plainFromHtml(cleaned)}${quoted}`);
+      setHtmlSource(false);
+      return;
+    }
+    if (plain && looksLikeHtmlSource(plain)) setHtmlOffer(true);
+  }
+
+  function applyTextAsHtml() {
+    const { own, quoted } = splitQuote(text);
+    const cleaned = cleanHtml(own);
+    setHtml(cleaned);
+    setText(plainFromHtml(cleaned) + quoted);
+    setHtmlOffer(false);
+    setHtmlSource(false);
+  }
+
+  function startHtml() {
+    setHtml(textToHtml(splitQuote(text).own));
+    setHtmlSource(true);
   }
 
   function addFiles(list: FileList | null) {
@@ -146,6 +215,8 @@ export function Composer({
     form.set("bcc", bcc);
     form.set("subject", subject);
     form.set("text", text);
+    const h = finalHtml();
+    if (h) form.set("html", h);
     form.set("nonce", nonce.current);
     if (isReply) form.set("replyTo", (init as { detail: MessageDetail }).detail.id);
     if (init.kind === "forward") form.set("forwardOf", init.detail.id);
@@ -252,7 +323,74 @@ export function Composer({
             <ClipIcon className="h-4 w-4" /> Attach
           </button>
           <input ref={fileInput} type="file" multiple hidden onChange={(e) => addFiles(e.target.files)} />
+          {html === null && (
+            <button onClick={startHtml} className="flex items-center gap-1.5 rounded-full px-3 py-1 text-sm hover:bg-black/5">
+              &lt;/&gt; HTML
+            </button>
+          )}
         </div>
+
+        {htmlOffer && html === null && (
+          <div className="mx-4 mb-2 flex items-center gap-2 rounded-lg bg-paper px-3 py-2 text-xs">
+            <span className="flex-1">That looks like HTML code. Send it as a formatted email?</span>
+            <button onClick={applyTextAsHtml} className="btn-primary text-xs">
+              Use as HTML
+            </button>
+            <button onClick={() => setHtmlOffer(false)} className="rounded-md px-2 py-1 hover:bg-black/5">
+              Keep as text
+            </button>
+          </div>
+        )}
+
+        {html !== null && (
+          <div className="mx-4 mb-2 flex min-h-0 flex-[2] flex-col rounded-lg border border-line">
+            <div className="flex items-center gap-1 border-b border-line px-2 py-1 text-xs">
+              <span className="font-medium">Formatted email</span>
+              <div className="flex-1" />
+              <button
+                onClick={() => setHtmlSource(false)}
+                className={`rounded px-2 py-0.5 ${!htmlSource ? "bg-ink text-white" : "hover:bg-black/5"}`}
+              >
+                Preview
+              </button>
+              <button
+                onClick={() => setHtmlSource(true)}
+                className={`rounded px-2 py-0.5 ${htmlSource ? "bg-ink text-white" : "hover:bg-black/5"}`}
+              >
+                Edit HTML
+              </button>
+              <button
+                onClick={() => {
+                  setHtml(null);
+                  setHtmlSource(false);
+                }}
+                className="rounded px-2 py-0.5 hover:bg-black/5"
+              >
+                Remove formatting
+              </button>
+            </div>
+            {htmlSource ? (
+              <textarea
+                value={html}
+                onChange={(e) => setHtml(e.target.value)}
+                spellCheck={false}
+                aria-label="HTML source"
+                className="min-h-40 flex-1 resize-none p-3 font-mono text-xs outline-none"
+              />
+            ) : (
+              <iframe
+                title="Formatted email preview"
+                sandbox=""
+                srcDoc={cleanHtml(html)}
+                className="min-h-40 w-full flex-1 bg-white"
+              />
+            )}
+            <p className="border-t border-line px-3 py-1 text-[11px] text-neutral-500">
+              Mail apps show this version. The text below goes along for apps that can't show formatting
+              {isReply || init.kind === "forward" ? ", and the quoted message is added under it" : ""}.
+            </p>
+          </div>
+        )}
 
         {ai.open && (
           <div className="mx-4 mb-2 rounded-lg bg-paper p-3">
@@ -308,7 +446,9 @@ export function Composer({
           ref={textRef}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          className="flex-1 resize-none px-5 py-3 text-[15px] leading-relaxed outline-none"
+          onPaste={onPaste}
+          aria-label={html !== null ? "Plain-text version" : "Message"}
+          className={`${html !== null ? "min-h-24 flex-1 text-sm text-neutral-600" : "flex-1 text-[15px]"} resize-none px-5 py-3 leading-relaxed outline-none`}
           placeholder={`Write to ${init.kind === "new" ? "someone" : who(init.detail.from)}…`}
           autoFocus={init.kind === "new"}
         />

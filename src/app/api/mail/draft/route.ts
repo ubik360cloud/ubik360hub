@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { mailboxByKey } from "@/lib/config";
 import { fail, guard } from "@/lib/http";
+import { cleanHtml } from "@/lib/html";
 import { saveDraft } from "@/lib/mail";
 import type { Address } from "@/lib/types";
 import { parseId } from "@/lib/types";
@@ -8,7 +9,7 @@ import { parseId } from "@/lib/types";
 const EMAIL = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]+$/;
 
 function parseList(v: unknown): Address[] {
-  return String(v ?? "")
+  return (Array.isArray(v) ? v.join(",") : String(v ?? ""))
     .split(/[,;\n]/)
     .map((s) => s.trim())
     .filter(Boolean)
@@ -31,6 +32,14 @@ export async function POST(request: Request) {
     const bcc = parseList(b.bcc);
     const bad = [...to, ...cc, ...bcc].find((a) => !EMAIL.test(a.address));
     if (bad) return fail(new Error(`"${bad.address}" isn't an email address.`), 400);
+    const files = Array.isArray(b.attachments) ? (b.attachments as Record<string, unknown>[]) : [];
+    const attachments = files.map((f) => ({
+      filename: String(f.filename ?? "file").slice(0, 200),
+      contentType: String(f.contentType ?? "application/octet-stream"),
+      content: String(f.content ?? ""),
+    }));
+    const bytes = attachments.reduce((n, f) => n + Math.floor((f.content.length * 3) / 4), 0);
+    if (bytes > 4 * 1024 * 1024) return fail(new Error("Files on a draft can add up to 4 MB at most."), 400);
     const ref = parseId(String(b.draftId ?? ""));
     const saved = await saveDraft({
       mailbox,
@@ -39,9 +48,11 @@ export async function POST(request: Request) {
       bcc,
       subject: String(b.subject ?? "").slice(0, 500),
       text: String(b.text ?? ""),
+      html: typeof b.html === "string" && b.html.trim() ? cleanHtml(b.html) : undefined,
+      attachments,
       replace: ref && ref.mailbox === mailbox ? { folder: ref.folder, uid: ref.uid } : undefined,
     });
-    return NextResponse.json({ ok: true, id: saved.id });
+    return NextResponse.json({ ok: true, id: saved.id, mailbox, folder: saved.folder, uid: saved.uid });
   } catch (e) {
     return fail(e);
   }

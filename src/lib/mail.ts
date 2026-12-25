@@ -452,6 +452,9 @@ export type DraftInput = {
   bcc: Address[];
   subject: string;
   text: string;
+  html?: string;
+  /** Files to put on the draft, base64-encoded (e.g. the invoice PDF the 360PS admin hands over). */
+  attachments?: { filename: string; contentType: string; content: string }[];
   /** The draft being replaced, when editing one: its folder and uid. */
   replace?: { folder: string; uid: string };
 };
@@ -471,6 +474,17 @@ export async function saveDraft(d: DraftInput): Promise<{ id: string; folder: st
     displayName: usesPenName(m) ? senderFor(m).name : process.env.HUB_DISPLAY_NAME || senderFor(m).name,
     subject: d.subject,
     text: d.text,
+    ...(d.html ? { html: d.html } : {}),
+    ...(d.attachments?.length
+      ? {
+          attachments: d.attachments.map((f) => ({
+            filename: f.filename,
+            content: f.content,
+            contentType: f.contentType,
+            encoding: "base64",
+          })),
+        }
+      : {}),
   };
   const drafts = await folderPath(m, "drafts");
   const saved =
