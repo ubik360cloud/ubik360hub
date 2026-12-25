@@ -9,7 +9,7 @@ the Ubik360, 360 Print Studio and Ouner mailboxes.
 - "via alias@" tag on mail that came in through an alias
 - **Write with AI** (Claude Haiku 5.5) drafts or improves a message; nothing sends until you tap Send
 - Installs on the iPhone Home Screen, with optional new-mail alerts
-- A read-only API for Claude under `/api/agent/v1`
+- A bearer API for mail reads and [guarded cleanup](docs/agent-cleanup.md) under `/api/agent/v1`
 
 Stack: Next.js 16, Tailwind 4, Hostinger Mail API, Vercel. Setup: [docs/SETUP.md](docs/SETUP.md).
 

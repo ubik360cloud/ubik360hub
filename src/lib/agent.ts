@@ -2,8 +2,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { bearerMatches } from "./session";
 
-// The read API Claude (Claude Duet) will use later. Read-only by design:
-// nothing under /api/agent can send, move, flag or delete mail.
+// Agent routes require this bearer, including the explicit cleanup operation.
 
 export function agentGuard(request: Request): NextResponse | null {
   if (!process.env.HUB_AGENT_TOKEN) {

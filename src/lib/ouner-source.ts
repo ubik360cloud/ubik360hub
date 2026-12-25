@@ -181,6 +181,17 @@ export const ounerSource = {
     if (change.flagged !== undefined) await setLocalFlag(key, uid, change.flagged);
   },
 
+  // Compare and update in one statement so a newer reply stops an archive.
+  async checkedArchive(item: { uid: string; from: string; date: string }, archived: boolean, dryRun: boolean) {
+    const table = db().from("mail_threads");
+    const query = dryRun ? table.select("id") : table.update({ archived }).select("id");
+    const { data, error } = await query.eq("mailbox", ADDRESS).eq("id", item.uid)
+      .eq("contact_email", item.from).eq("last_message_at", item.date).eq("archived", !archived);
+    if (error) return dryRun ? "unavailable_relist" : "unknown_relist";
+    if (data?.length !== 1) return "identity_mismatch";
+    return dryRun ? "eligible" : "moved";
+  },
+
   async move(uid: string, role: "archive" | "inbox" | "trash") {
     // Ouner has no trash: archiving is the closest, and the conversation stays recoverable.
     await db()

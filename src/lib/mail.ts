@@ -131,8 +131,14 @@ export async function mailboxStatuses(): Promise<MailboxStatus[]> {
   );
 }
 
-async function listOne(m: MailboxConfig, q: ListQuery, fetchCount: number) {
+async function listOne(m: MailboxConfig, q: ListQuery & { agentList?: boolean }, fetchCount: number) {
   const role = q.folder ?? "inbox";
+  if (q.agentList && (role === "trash" || role === "junk")) {
+    if (m.source.kind !== "hostinger") throw new Error("Folder unsupported");
+    const matches = (await hostingerFolders(m)).filter(f => f.role === role);
+    if (matches.length !== 1) throw new Error("Missing or ambiguous folder");
+    q = { ...q, folderPath: matches[0].path };
+  }
   if (m.source.kind === "ouner") {
     if (q.folderPath) return { items: [], total: 0 };
     return ounerSource.list(m.key, { ...q, page: 1, perPage: fetchCount });
@@ -152,7 +158,11 @@ async function listOne(m: MailboxConfig, q: ListQuery, fetchCount: number) {
       ? hostinger.search(token, id, path, page, perPage, criteria)
       : hostinger.list(token, id, path, page, perPage);
   if (!q.unreadOnly) {
-    const res = await fetchPage(1, fetchCount);
+    const size = Math.min(fetchCount, 100);
+    const res = await fetchPage(1, size);
+    for (let i = 2; i <= Math.ceil(fetchCount / size) && res.data.length < res.pagination.total; i++) {
+      res.data.push(...(await fetchPage(i, size)).data);
+    }
     return { items: res.data.map((h) => fromHostinger(m.key, path, h)), total: res.pagination.total };
   }
   // The API can't search for unread mail, so look back through the folder page by page
@@ -175,12 +185,12 @@ async function listOne(m: MailboxConfig, q: ListQuery, fetchCount: number) {
  * each mailbox is asked for enough of its newest messages to fill the page.
  */
 export async function listMessages(
-  q: ListQuery & { mailboxes?: string[] },
+  q: ListQuery & { agentList?: boolean; mailboxes?: string[] },
 ): Promise<{ items: MessageSummary[]; hasMore: boolean; errors: { mailbox: string; error: string }[] }> {
   const page = Math.max(1, q.page ?? 1);
   const perPage = Math.min(q.perPage ?? 40, 100);
   const want = page * perPage;
-  const fetchCount = Math.min(want + 1, 100);
+  const fetchCount = q.agentList ? want : Math.min(want + 1, 100);
   const chosen = MAILBOXES.filter(
     (m) => isConfigured(m) && (!q.mailboxes?.length || q.mailboxes.includes(m.key)),
   );
@@ -188,7 +198,7 @@ export async function listMessages(
   const results = await Promise.all(
     chosen.map((m) =>
       listOne(m, q, fetchCount).catch((e: Error) => {
-        errors.push({ mailbox: m.key, error: e.message });
+        errors.push({ mailbox: m.key, error: q.agentList ? (["Folder unsupported", "Missing or ambiguous folder"].includes(e.message) ? e.message : "List failed") : e.message });
         return { items: [] as MessageSummary[], total: 0 };
       }),
     ),
@@ -589,5 +599,48 @@ export async function getThread(key: string, folder: string, uid: string, max = 
     return [...earlier.reverse(), current];
   } catch {
     return [current];
+  }
+}
+
+// Only operate on the exact Hostinger UID in the expected folder. Ouner
+// conversations have no Trash and must never go through its archive fallback.
+export async function cleanupOne(
+  item: { mailbox: string; folder: string; uid: string; from: string; date: string },
+  action: "trash" | "restore" | "archive" | "unarchive",
+  dryRun: boolean,
+  before?: string,
+) {
+  const m = mailboxByKey(item.mailbox);
+  if (!m || !isConfigured(m)) return "unsupported";
+  if (action === "archive" && !(Date.parse(item.date) < Date.parse(before + "T00:00:00-05:00")))
+    return "outside_cutoff";
+  if (m.source.kind === "ouner") {
+    if (action !== "archive" && action !== "unarchive") return "unsupported";
+    if (item.folder !== (action === "archive" ? "inbox" : "archive")) return "folder_mismatch";
+    return ounerSource.checkedArchive(item, action === "archive", dryRun);
+  }
+  if (!/^[1-9]\d{0,9}$/.test(item.uid)) return "unsupported";
+  const { token, id } = await hctx(m);
+  const folders = await hostinger.folders(token, id);
+  const source = folders.filter(f => f.path === item.folder);
+  const role = source.length === 1 && roleOf(source[0]);
+  const destination = action === "trash" || action === "archive" ? action : "inbox";
+  const expected = action === "restore" ? "trash" : action === "unarchive" ? "archive" : "inbox";
+  const targets = folders.filter(f => roleOf(f) === destination);
+  if (targets.length !== 1 || targets[0].path === item.folder ||
+      role !== expected || folders.filter(f => roleOf(f) === expected).length !== 1) return "folder_mismatch";
+
+  const h = await hostinger.get(token, id, item.folder, item.uid);
+  if (String(h.uid) !== item.uid || h.date !== item.date || h.from?.address !== item.from)
+    return "identity_mismatch";
+  if (action === "trash" && /4over|sinalite|ink\s*router|farheap|360printstudio|order|invoice|statement|shipment|payment|security|receipt|approval|proof|billing|overdue/i.test(item.from + " " + h.subject))
+    return "protected";
+  if (dryRun) return "eligible";
+  try {
+    await hostinger.move(token, id, item.folder, item.uid, targets[0].path);
+    return "moved";
+  } catch {
+    // A lost response may hide a successful move. Never guess a new UID.
+    return "unknown_relist";
   }
 }
