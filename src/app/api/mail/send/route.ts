@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { mailboxByKey } from "@/lib/config";
 import { fail, guard } from "@/lib/http";
+import { cleanHtml } from "@/lib/html";
 import { discardDraft, sendMessage } from "@/lib/mail";
 import type { Address, OutgoingAttachment } from "@/lib/types";
 import { parseId } from "@/lib/types";
@@ -34,6 +35,8 @@ export async function POST(request: Request) {
     if (to.length === 0) return fail(new Error("Add at least one recipient."), 400);
     const subject = String(form.get("subject") ?? "").slice(0, 500);
     const text = String(form.get("text") ?? "");
+    const rawHtml = String(form.get("html") ?? "");
+    const html = rawHtml.trim() ? cleanHtml(rawHtml) : undefined;
     if (!text.trim() && !subject.trim()) return fail(new Error("The message is empty."), 400);
 
     const attachments: OutgoingAttachment[] = [];
@@ -57,7 +60,7 @@ export async function POST(request: Request) {
 
     const nonce = String(form.get("nonce") ?? crypto.randomUUID());
     await sendMessage(
-      { mailbox, to, cc, bcc, subject, text, attachments, replyTo, forwardOf },
+      { mailbox, to, cc, bcc, subject, text, html, attachments, replyTo, forwardOf },
       `hub-send/${nonce}`,
     );
     // Sending a draft removes it from Drafts. The mail has already gone, so a failure here

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { mailboxByKey } from "@/lib/config";
 import { fail, guard } from "@/lib/http";
+import { cleanHtml } from "@/lib/html";
 import { saveDraft } from "@/lib/mail";
 import type { Address } from "@/lib/types";
 import { parseId } from "@/lib/types";
@@ -47,7 +48,7 @@ export async function POST(request: Request) {
       bcc,
       subject: String(b.subject ?? "").slice(0, 500),
       text: String(b.text ?? ""),
-      html: typeof b.html === "string" && b.html ? b.html : undefined,
+      html: typeof b.html === "string" && b.html.trim() ? cleanHtml(b.html) : undefined,
       attachments,
       replace: ref && ref.mailbox === mailbox ? { folder: ref.folder, uid: ref.uid } : undefined,
     });
