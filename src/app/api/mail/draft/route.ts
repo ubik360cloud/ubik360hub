@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { mailboxByKey } from "@/lib/config";
 import { fail, guard } from "@/lib/http";
 import { cleanHtml } from "@/lib/html";
-import { saveDraft } from "@/lib/mail";
+import { draftAttachments, saveDraft } from "@/lib/mail";
 import type { Address } from "@/lib/types";
 import { parseId } from "@/lib/types";
 
@@ -38,9 +38,12 @@ export async function POST(request: Request) {
       contentType: String(f.contentType ?? "application/octet-stream"),
       content: String(f.content ?? ""),
     }));
+    const ref = parseId(String(b.draftId ?? ""));
+    // Saving over a draft keeps the files it already had (read before it is replaced).
+    const keep = Array.isArray(b.keepDraftFiles) ? b.keepDraftFiles.map(String).filter(Boolean) : [];
+    if (ref && ref.mailbox === mailbox) attachments.unshift(...(await draftAttachments(mailbox, ref.folder, ref.uid, keep)));
     const bytes = attachments.reduce((n, f) => n + Math.floor((f.content.length * 3) / 4), 0);
     if (bytes > 4 * 1024 * 1024) return fail(new Error("Files on a draft can add up to 4 MB at most."), 400);
-    const ref = parseId(String(b.draftId ?? ""));
     const saved = await saveDraft({
       mailbox,
       to,

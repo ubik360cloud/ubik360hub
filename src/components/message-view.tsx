@@ -22,7 +22,7 @@ type Props = {
   mailbox?: MailboxLite;
   onBack: () => void;
   onChanged: (id: string, change: { unread?: boolean; flagged?: boolean; removed?: boolean }) => void;
-  onCompose: (kind: "reply" | "replyAll" | "forward" | "draft", detail: MessageDetail, bodyText: string) => void;
+  onCompose: (kind: "reply" | "replyAll" | "forward" | "draft", detail: MessageDetail, bodyText: string, bodyHtml?: string) => void;
   act: (url: string, body: unknown) => Promise<void>;
   /** The message sits in Junk: offer to move it back to the inbox. */
   inJunk?: boolean;
@@ -122,8 +122,8 @@ export function MessageView({ id, mailbox, onBack, onChanged, onCompose, act, in
           <BackIcon />
         </button>
         {inDrafts && (
-          <button className={`${btn} text-brand`} onClick={() => onCompose("draft", d, draftText)} title="Edit draft">
-            <PencilIcon /> <span className="hidden sm:inline">Edit draft</span>
+          <button className="btn-primary mx-1 flex h-10 items-center gap-1.5 text-sm" onClick={() => onCompose("draft", d, draftText, data.body.html)} title="Edit and send this draft">
+            <PencilIcon /> <span>Edit &amp; send</span>
           </button>
         )}
         <button className={btn} onClick={() => onCompose("reply", d, plain)} title="Reply">

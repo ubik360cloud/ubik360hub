@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { mailboxByKey } from "@/lib/config";
 import { fail, guard } from "@/lib/http";
 import { cleanHtml } from "@/lib/html";
-import { discardDraft, sendMessage } from "@/lib/mail";
+import { discardDraft, draftAttachments, sendMessage } from "@/lib/mail";
 import type { Address, OutgoingAttachment } from "@/lib/types";
 import { parseId } from "@/lib/types";
 
@@ -39,8 +39,13 @@ export async function POST(request: Request) {
     const html = rawHtml.trim() ? cleanHtml(rawHtml) : undefined;
     if (!text.trim() && !subject.trim()) return fail(new Error("The message is empty."), 400);
 
-    const attachments: OutgoingAttachment[] = [];
-    let total = 0;
+    // Files already on the draft being sent, read back from the mailbox so they go out too.
+    const draftRef = parseId(String(form.get("draftId") ?? ""));
+    const keep = form.getAll("keepDraftFile").map(String).filter(Boolean);
+    const attachments: OutgoingAttachment[] =
+      draftRef && draftRef.mailbox === mailbox ? await draftAttachments(mailbox, draftRef.folder, draftRef.uid, keep) : [];
+    let total = attachments.reduce((n, f) => n + Math.floor((f.content.length * 3) / 4), 0);
+    if (total > MAX_TOTAL) return fail(new Error("Files over 4 MB in total can't be sent from here yet."), 413);
     for (const f of form.getAll("files")) {
       if (!(f instanceof File) || f.size === 0) continue;
       total += f.size;
@@ -65,7 +70,6 @@ export async function POST(request: Request) {
     );
     // Sending a draft removes it from Drafts. The mail has already gone, so a failure here
     // only leaves the draft behind; it doesn't make the send fail.
-    const draftRef = parseId(String(form.get("draftId") ?? ""));
     let draftLeft = false;
     if (draftRef && draftRef.mailbox === mailbox) {
       try {

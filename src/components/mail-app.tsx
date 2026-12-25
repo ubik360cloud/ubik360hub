@@ -545,7 +545,7 @@ export function MailApp({
             act={act}
             inJunk={view.folder === "junk"}
             inDrafts={view.folder === "drafts"}
-            onCompose={(kind, detail, bodyText) => openCompose({ kind, detail, bodyText })}
+            onCompose={(kind, detail, bodyText, bodyHtml) => openCompose(kind === "draft" ? { kind, detail, bodyText, bodyHtml } : { kind, detail, bodyText })}
           />
         ) : (
           <div className="flex h-full items-center justify-center bg-paper text-sm text-neutral-500">Pick a message to read it.</div>
