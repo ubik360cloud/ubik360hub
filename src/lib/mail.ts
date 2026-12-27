@@ -134,10 +134,11 @@ export async function mailboxStatuses(): Promise<MailboxStatus[]> {
 
 async function listOne(m: MailboxConfig, q: ListQuery & { agentList?: boolean }, fetchCount: number) {
   const role = q.folder ?? "inbox";
-  if (q.agentList && (role === "trash" || role === "junk")) {
+  if (q.agentList && (role === "trash" || role === "junk" || (role === "archive" && m.source.kind === "hostinger"))) {
     if (m.source.kind !== "hostinger") throw new Error("Folder unsupported");
     const matches = (await hostingerFolders(m)).filter(f => f.role === role);
-    if (matches.length !== 1) throw new Error("Missing or ambiguous folder");
+    if (!matches.length) throw new Error("Folder missing");
+    if (matches.length !== 1) throw new Error("Folder ambiguous");
     q = { ...q, folderPath: matches[0].path };
   }
   if (m.source.kind === "ouner") {
@@ -199,7 +200,7 @@ export async function listMessages(
   const results = await Promise.all(
     chosen.map((m) =>
       listOne(m, q, fetchCount).catch((e: Error) => {
-        errors.push({ mailbox: m.key, error: q.agentList ? (["Folder unsupported", "Missing or ambiguous folder"].includes(e.message) ? e.message : "List failed") : e.message });
+        errors.push({ mailbox: m.key, error: q.agentList ? (["Folder unsupported", "Folder missing", "Folder ambiguous"].includes(e.message) ? e.message : "List failed") : e.message });
         return { items: [] as MessageSummary[], total: 0 };
       }),
     ),
@@ -652,8 +653,11 @@ export async function cleanupOne(
   const destination = action === "trash" || action === "archive" ? action : "inbox";
   const expected = action === "restore" ? "trash" : action === "unarchive" ? "archive" : "inbox";
   const targets = folders.filter(f => roleOf(f) === destination);
-  if (targets.length !== 1 || targets[0].path === item.folder ||
-      role !== expected || folders.filter(f => roleOf(f) === expected).length !== 1) return "folder_mismatch";
+  if (role !== expected) return "folder_mismatch";
+  if (folders.filter(f => roleOf(f) === expected).length !== 1) return "source_ambiguous";
+  if (targets.length === 0) return "destination_missing";
+  if (targets.length !== 1) return "destination_ambiguous";
+  if (targets[0].path === item.folder) return "folder_mismatch";
 
   const h = await hostinger.get(token, id, item.folder, item.uid);
   if (String(h.uid) !== item.uid || h.date !== item.date || h.from?.address !== item.from)
