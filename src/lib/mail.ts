@@ -669,3 +669,29 @@ export async function cleanupOne(
     return "unknown_relist";
   }
 }
+
+// Agent deletion never uses cached folder roles or the Ouner archive fallback.
+export async function inspectTrash(item: { mailbox: string; folder: string; uid: string; from: string; date: string; size: number }) {
+  const m = mustGet(item.mailbox);
+  if (m.source.kind !== "hostinger" || !isConfigured(m)) throw Error("unsupported");
+  const { token, id } = await hctx(m);
+  const folders = await hostinger.folders(token, id);
+  const targets = folders.filter(f => roleOf(f) === "trash");
+  const target = targets[0];
+  if (targets.length !== 1 || target.path !== item.folder ||
+      folders.filter(f => f.path === item.folder).length !== 1 ||
+      target.specialUse !== "\\Trash" || !/^(INBOX[./])?(Trash|Deleted Items)$/i.test(target.path))
+    throw Error("unverified trash");
+  const h = await hostinger.get(token, id, target.path, item.uid);
+  if (h.path !== target.path || String(h.uid) !== item.uid || h.date !== item.date ||
+      h.from?.address !== item.from || h.size !== item.size || !h.messageId?.trim())
+    throw Error("identity changed");
+  return {
+    address: m.address, subject: h.subject ?? "(no subject)",
+    identity: [id, h.messageId, h.subject, h.unseen, h.flags],
+    remove: async () => {
+      folderCache.delete(m.key);
+      await hostinger.deleteMessage(token, id, target.path, item.uid);
+    },
+  };
+}
