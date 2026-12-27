@@ -100,6 +100,15 @@ async function outcome(body) { return (await (await post(body)).json()).results[
     assert.equal(await outcome({...archive,items:[{...item,id:"demo:"+source+":1",folder:source}]}),"folder_mismatch");
   }
   assert.equal(writes,2);
+  const [target] = folders.splice(2,1);
+  assert.equal(await outcome(archive),"destination_missing");
+  folders.push(target, { ...target, path: "OtherArchive" });
+  assert.equal(await outcome(archive),"destination_ambiguous");
+  folders.pop();
+  folders.push({ path: "Inbox", name: "Inbox" });
+  assert.equal(await outcome(archive),"source_ambiguous");
+  folders.pop();
+  assert.equal(writes,2);
   assert.equal(await outcome(archive),"moved");
   assert.equal(folder,"Archive");
   assert.equal(await outcome(archive),"unavailable_relist");
