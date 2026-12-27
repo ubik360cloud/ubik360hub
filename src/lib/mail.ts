@@ -687,6 +687,7 @@ export async function inspectTrash(item: { mailbox: string; folder: string; uid:
       h.from?.address !== item.from || h.size !== item.size || !h.messageId?.trim())
     throw Error("identity changed");
   return {
+    address: m.address, subject: h.subject ?? "(no subject)",
     identity: [id, h.messageId, h.subject, h.unseen, h.flags],
     remove: async () => {
       folderCache.delete(m.key);

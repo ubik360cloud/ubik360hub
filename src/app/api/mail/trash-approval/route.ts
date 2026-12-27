@@ -1,17 +1,17 @@
 import { guard } from "@/lib/http";
-import { batch, current, digest, inspect, matches, sign } from "@/lib/trash-plan";
+import { load, save } from "@/lib/trash-plan";
 
-// Interactive owner session only. The monitoring bearer cannot issue approvals.
 export async function POST(request: Request) {
   const blocked = await guard(request, { write: true });
   if (blocked) return blocked;
-  const body = await request.json().catch(() => null);
-  const items = batch(body?.items);
-  const plan = body?.plan;
-  if (!items || !current(plan) || body.confirm !== "PERMANENTLY DELETE THIS PLAN")
-    return new Response(null, { status: 400 });
-  const checks = await inspect(items);
-  if (checks.includes(null) || !current(plan) || !matches(digest(items, checks, plan), plan.digest))
-    return new Response(null, { status: 409 });
-  return Response.json({ approval: sign("approval", plan.digest) }, { headers: { "Cache-Control": "no-store" } });
+  try {
+    const body = await request.json();
+    const m = await load(body.id);
+    if (body.confirm !== "PERMANENTLY DELETE THIS PLAN" || body.digest !== m.digest ||
+        m.state !== "review" || Date.now() >= m.expires) return new Response(null, { status: 409 });
+    m.state = "approved";
+    m.expires = Date.now() + 60*60000;
+    await save(m);
+    return new Response(null, { status: 204 });
+  } catch { return new Response(null, { status: 409 }); }
 }

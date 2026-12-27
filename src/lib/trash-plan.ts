@@ -1,7 +1,8 @@
 import "server-only";
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { makeId, parseId } from "./types";
 import { inspectTrash } from "./mail";
+import { hubDb } from "./hub-db";
 
 export function parseTrash(value: unknown) {
   if (!value || typeof value !== "object" || Object.keys(value).length !== 6) return null;
@@ -18,36 +19,62 @@ export function parseTrash(value: unknown) {
 }
 
 export type Item = NonNullable<ReturnType<typeof parseTrash>>;
-export type Plan = { expires: number; nonce: string; digest: string };
-export function sign(kind: "preview" | "approval", data: unknown) {
+export type Entry = { item: Item; subject: string; fingerprint: string; address: string };
+export type Manifest = {
+  id: string; version: number; entries: Entry[]; digest: string; expires: number;
+  state: "draft" | "review" | "approved" | "running" | "stopped" | "complete";
+  results: string[];
+};
+
+function sign(data: unknown) {
   const secret = process.env.HUB_SESSION_SECRET;
   if (!secret || secret.length < 32) throw Error("unconfigured");
-  return createHmac("sha256", secret).update("trash-v1/" + kind + JSON.stringify(data)).digest("hex");
-}
-export function matches(expected: string, value: unknown) {
-  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value) &&
-    timingSafeEqual(Buffer.from(expected), Buffer.from(value));
-}
-export function current(plan: Plan) {
-  return plan && Number.isSafeInteger(plan.expires) && plan.expires > Date.now() &&
-    plan.expires <= Date.now() + 300000 && typeof plan.nonce === "string" && /^[a-f0-9]{32}$/.test(plan.nonce);
-}
-export async function inspect(items: Item[]) {
-  const checks = [];
-  for (const item of items) {
-    try { checks.push(await inspectTrash(item)); }
-    catch { checks.push(null); }
-  }
-  return checks;
-}
-export function digest(items: Item[], checks: Awaited<ReturnType<typeof inspect>>, plan: Pick<Plan,"expires"|"nonce">) {
-  return sign("preview", [plan.expires, plan.nonce, items, checks.map(c => c?.identity)]);
+  return createHmac("sha256", secret).update("trash-v2/" + JSON.stringify(data)).digest("hex");
 }
 
-export function batch(input: unknown): Item[] | null {
-  if (!Array.isArray(input) || input.length < 1 || input.length > 5) return null;
-  const items = input.map(parseTrash).filter((v): v is Item => !!v);
-  if (items.length !== input.length || new Set(items.map(i => i.id)).size !== input.length ||
-      new Set(items.map(i => i.mailbox)).size !== 1) return null;
-  return items;
+// Stable field order even after a JSONB round trip.
+export function digest(m: Manifest) {
+  return sign([m.id, m.expires, m.entries.map(({ item: i, fingerprint, subject, address }) =>
+    [i.id, i.uid, i.folder, i.mailbox, i.from, i.date, i.size, fingerprint, subject, address])]);
+}
+
+export async function check(item: Item) {
+  const { identity, remove, address, subject } = await inspectTrash(item);
+  return { entry: { item, address, subject, fingerprint: sign([address, identity]) }, remove };
+}
+
+// Only the interactive job that sealed the selection receives this capability.
+// Never place it in a review URL, status response or database record.
+export function executionKey(id: string) {
+  return sign(["execute", id]);
+}
+
+export function fresh(): Manifest {
+  return { id: randomUUID(), version: 0, entries: [], digest: "", expires: Date.now() + 2*3600000,
+    state: "draft", results: [] };
+}
+
+function table() {
+  const db = hubDb();
+  if (!db) throw Error("store unavailable");
+  return db.from("hub_trash_manifests");
+}
+export async function load(id: string): Promise<Manifest> {
+  if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw Error("invalid reference");
+  const { data, error } = await table().select("*").eq("id", id).single();
+  if (error || !data || digest(data) !== data.digest) throw Error("invalid manifest");
+  return data;
+}
+
+// Atomic version check. Losing requests never enter the provider write path.
+// The signed selection is immutable once submitted for review.
+export async function save(m: Manifest) {
+  const version = m.version + 1;
+  const update = { version, state: m.state, results: m.results, expires: m.expires, digest: digest(m) };
+  const row = { ...update, entries: m.entries };
+  const query = !m.version ? table().insert({ ...row, id: m.id }) :
+    table().update(m.state === "draft" ? row : update).eq("id", m.id).eq("version", m.version);
+  const { data, error } = await query.select("version").single();
+  if (error || data?.version !== version) throw Error("claim failed");
+  Object.assign(m, update);
 }
