@@ -86,6 +86,17 @@ async function prepare(items) {
   changed=false;
   assert.equal(deleted,0);
   const draft = await (await call(preview)).json();
+  const stored = records.get(draft.id);
+  assert.equal(stored.entries, undefined);
+  assert.equal(stored.item_refs.length, 1);
+  for (const privateValue of [item.id,item.from,item.date,"INBOX.Trash","demo@example.org"])
+    assert.equal(JSON.stringify(stored).includes(privateValue),false);
+  const payload = stored.payload;
+  stored.payload = null;
+  assert.equal((await call({action:"status",id:draft.id})).status,409);
+  stored.payload = records.get(req.id).payload;
+  assert.equal((await call({action:"status",id:draft.id})).status,409);
+  stored.payload = payload;
   const append = {action:"preview",id:draft.id,version:draft.version,items:Array.from({length:5},(_,i)=>({
     ...item,mailbox:"second",id:"second:INBOX.Trash:"+(i+1)
   }))};
@@ -118,7 +129,7 @@ async function prepare(items) {
 require.extensions[".tsx"] = (mod,file) => mod._compile(require("typescript").transpileModule(
   require("node:fs").readFileSync(file,"utf8"), {compilerOptions:{module:1,jsx:4,target:9}}).outputText,file);
 const Review = require("../src/app/trash-review/[id]/review.tsx").default;
-const rows = Array.from({length:979},(_,i)=>({address:"box"+i%5+"@example.org",subject:"<script>test</script>",from,date}));
+const rows = Array.from({length:979},(_,i)=>({address:"box"+i%5+"@example.org",subject:"<script>test</script>",from,date,size:123}));
 const html = require("react-dom/server").renderToStaticMarkup(require("react").createElement(Review,{
   id:"private-ref",digest:"private-digest",expires:Date.now()+1000,rows,
 }));
