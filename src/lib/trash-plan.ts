@@ -1,5 +1,5 @@
 import "server-only";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID, randomBytes, createCipheriv, createDecipheriv } from "node:crypto";
 import { makeId, parseId } from "./types";
 import { inspectTrash } from "./mail";
 import { hubDb } from "./hub-db";
@@ -54,6 +54,24 @@ export function fresh(): Manifest {
     state: "draft", results: [] };
 }
 
+// Only the deployed server can open temporary review metadata. Bind it to
+// this manifest and keep reconciliation references unlinkable across plans.
+function storageKey(id: string) {
+  return Buffer.from(sign(["storage", id]), "hex");
+}
+function sealEntries(m: Manifest) {
+  const nonce = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", storageKey(m.id), nonce);
+  const bytes = Buffer.concat([cipher.update(JSON.stringify(m.entries), "utf8"), cipher.final()]);
+  return Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString("base64");
+}
+function openEntries(id: string, encoded: string): Entry[] {
+  const bytes = Buffer.from(encoded, "base64");
+  const cipher = createDecipheriv("aes-256-gcm", storageKey(id), bytes.subarray(0, 12));
+  cipher.setAuthTag(bytes.subarray(12, 28));
+  return JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)), cipher.final()]).toString("utf8"));
+}
+
 function table() {
   const db = hubDb();
   if (!db) throw Error("store unavailable");
@@ -62,7 +80,9 @@ function table() {
 export async function load(id: string): Promise<Manifest> {
   if (typeof id !== "string" || !/^[a-f0-9-]{36}$/.test(id)) throw Error("invalid reference");
   const { data, error } = await table().select("*").eq("id", id).single();
-  if (error || !data || digest(data) !== data.digest) throw Error("invalid manifest");
+  if (error || !data || !data.payload) throw Error("invalid or retired manifest");
+  data.entries = openEntries(id, data.payload);
+  if (digest(data) !== data.digest) throw Error("invalid manifest");
   return data;
 }
 
@@ -71,7 +91,10 @@ export async function load(id: string): Promise<Manifest> {
 export async function save(m: Manifest) {
   const version = m.version + 1;
   const update = { version, state: m.state, results: m.results, expires: m.expires, digest: digest(m) };
-  const row = { ...update, entries: m.entries };
+  const row = !m.version || m.state === "draft" ? {
+    ...update, payload: sealEntries(m),
+    item_refs: m.entries.map(e => sign(["reference", m.id, e.item.id, e.fingerprint])),
+  } : update;
   const query = !m.version ? table().insert({ ...row, id: m.id }) :
     table().update(m.state === "draft" ? row : update).eq("id", m.id).eq("version", m.version);
   const { data, error } = await query.select("version").single();
