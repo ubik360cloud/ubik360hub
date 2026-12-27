@@ -84,7 +84,7 @@ async function call<T>(
       await new Promise((r) => setTimeout(r, 400 * (attempt + 1)));
       continue;
     }
-    if (res.status === 429 && attempt < 2) {
+    if (init.method !== "DELETE" && res.status === 429 && attempt < 2) {
       const wait = Math.min(Number(res.headers.get("retry-after") || "1"), 5);
       await new Promise((r) => setTimeout(r, wait * 1000));
       continue;
@@ -225,7 +225,7 @@ export const hostinger = {
 
   // Removes the message from the folder for good (no Trash copy). Callers use it only in Trash.
   deleteMessage: (t: string, id: string, folder: string, uid: string) =>
-    call(t, `${fm(id, folder)}/${enc(uid)}`, { method: "DELETE" }).then(() => undefined),
+    call(t, `${fm(id, folder)}/${enc(uid)}`, { method: "DELETE", redirect: "error" }).then(() => undefined),
 
   // Saves a draft in the mailbox's Drafts folder without sending it. Updating replaces the
   // whole draft, and the draft gets a new uid each time.

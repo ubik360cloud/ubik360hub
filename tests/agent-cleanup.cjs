@@ -1,55 +1,6 @@
-// Run in a standalone process with node tests/agent-cleanup.cjs
 const assert = require("node:assert/strict");
-const Module = require("node:module");
-const ts = require("typescript");
-const fs = require("node:fs");
-const path = require("node:path");
-const box = { key: "demo", address: "demo@example.org", source: { kind: "hostinger", tokenEnv: "FIXTURE" } };
-const other = { key: "other", source: { kind: "ouner" } };
-const boxes = [box, other];
-let date = "2026-11-24T04:59:59Z";
-let from = "offers@example.org";
-let folder = "INBOX", writes = 0;
-const folders = [
-  { path: "INBOX", name: "Inbox" },
-  { path: "Deleted", name: "Corbeille", specialUse: "\\Trash" },
-  { path: "Archive", name: "Archive" },
-  { path: "Spam", name: "Spam" },
-];
-const hostinger = {
-  folders: async () => folders,
-  search: async (_, id, location, page, size, criteria) => {
-    assert.equal(criteria.text, "flyer");
-    return { pagination: { total: 150 }, data: Array.from({length: Math.min(size,150-(page-1)*size)}, (_, i) => ({
-      uid: (page - 1) * size + i + 1, date, from: { address: from }, subject: location,
-    })) };
-  },
-  get: async (_, id, source, uid) => {
-    if (source !== folder) throw Error("gone");
-    return { uid, date, from: { address: from } };
-  },
-  move: async (_, id, source, uid, target) => {
-    writes++;
-    folder = target;
-  },
-};
-const mocks = {
-  "server-only": {}, "./ouner-source": {},
-  "./hostinger": { hostinger, mailboxIdsFor: async () => new Map([[box.address, "test"]]) },
-  "./config": { MAILBOXES: boxes, isConfigured: () => true, aliasesHit: () => [],
-    mailboxByKey: k => boxes.find(b => b.key === k) },
-};
-process.env.HUB_AGENT_TOKEN = process.env.FIXTURE = "synthetic";
-global.fetch = async () => { throw Error("network disabled"); };
-const load = Module._load;
-Module._load = function(name, parent, main) {
-  if (name === "@/lib/config") return mocks["./config"];
-  if (name.startsWith("@/")) name = path.resolve("src", name.slice(2));
-  if (Object.hasOwn(mocks, name)) return mocks[name];
-  return load.call(this, name, parent, main);
-};
-require.extensions[".ts"] = (mod, file) => mod._compile(ts.transpileModule(fs.readFileSync(file,"utf8"),
-  { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
+const fixture = require("./agent-fixture.cjs");
+const { date, from } = fixture;
 const { GET } = require("../src/app/api/agent/v1/messages/route.ts");
 const { POST } = require("../src/app/api/agent/v1/cleanup/route.ts");
 const base = "https://example.org/api/agent/v1/";
@@ -78,33 +29,33 @@ async function outcome(body) { return (await (await post(body)).json()).results[
   batch.dryRun = false;
   assert.equal(await outcome({...batch,items:[{...item,from:"other@example.org"}]}),"identity_mismatch");
   assert.equal(await outcome({...batch,action:"restore"}),"folder_mismatch");
-  assert.equal(writes,0);
+  assert.equal(fixture.writes,0);
   assert.equal(await outcome(batch),"moved");
-  assert.equal(folder,"Deleted");
+  assert.equal(fixture.folder,"Deleted");
   assert.equal(await outcome(batch),"unavailable_relist");
-  assert.equal(writes,1);
-  assert.equal(await outcome({action:"restore",dryRun:false,items:[{...item,id:"demo:Deleted:2",folder}]}),"moved");
-  assert.equal(folder,"INBOX");
-  assert.equal(writes,2);
+  assert.equal(fixture.writes,1);
+  assert.equal(await outcome({action:"restore",dryRun:false,items:[{...item,id:"demo:Deleted:2",folder:fixture.folder}]}),"moved");
+  assert.equal(fixture.folder,"INBOX");
+  assert.equal(fixture.writes,2);
   const archive = { ...batch, action:"archive", before:"2026-11-24" };
   for (const before of [undefined,"2026-11-25","2026-02-30"]) {
     assert.equal((await post({...archive,before})).status,400);
   }
-  from = item.from = "shipnotify@sinalite.com";
+  fixture.from = item.from = "shipnotify@sinalite.com";
   assert.equal(await outcome(batch),"protected");
   assert.equal(await outcome({...archive,dryRun:true}),"eligible");
-  date = item.date = "2026-11-24T05:00:00Z";
+  fixture.date = item.date = "2026-11-24T05:00:00Z";
   assert.equal(await outcome(archive),"outside_cutoff");
-  date = item.date = "2026-11-24T04:59:59Z";
+  fixture.date = item.date = "2026-11-24T04:59:59Z";
   for (const source of ["Deleted","Spam","Archive","Sent","Drafts"]) {
     assert.equal(await outcome({...archive,items:[{...item,id:"demo:"+source+":1",folder:source}]}),"folder_mismatch");
   }
-  assert.equal(writes,2);
+  assert.equal(fixture.writes,2);
   assert.equal(await outcome(archive),"moved");
-  assert.equal(folder,"Archive");
+  assert.equal(fixture.folder,"Archive");
   assert.equal(await outcome(archive),"unavailable_relist");
-  assert.equal(await outcome({action:"unarchive",dryRun:false,items:[{...item,id:"demo:Archive:3",folder}]}),"moved");
-  assert.equal(folder,"INBOX");
-  assert.equal(writes,4);
+  assert.equal(await outcome({action:"unarchive",dryRun:false,items:[{...item,id:"demo:Archive:3",folder:fixture.folder}]}),"moved");
+  assert.equal(fixture.folder,"INBOX");
+  assert.equal(fixture.writes,4);
   console.log("Agent route checks passed");
 })().catch(e => {console.error(e); process.exitCode=1;});
