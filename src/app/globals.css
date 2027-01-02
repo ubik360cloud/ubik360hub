@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+/* Ubik360 brand (from ubik360.com): red #931F1D, black #050505, sage #659157, oak #CEC5B5. */
+@theme {
+  --color-brand: #931f1d;
+  --color-brand-dark: #7a1917;
+  --color-ink: #050505;
+  --color-sage: #659157;
+  --color-oak: #cec5b5;
+  --color-paper: #f0ece5;
+  --color-line: #e2ddd3;
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-serif: var(--font-dm-serif), Georgia, serif;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: var(--color-paper);
+  color: var(--color-ink);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Room for the iPhone notch and home bar when opened from the Home Screen. */
+.safe-top {
+  padding-top: env(safe-area-inset-top);
+}
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+.btn-primary {
+  background: var(--color-brand);
+  color: white;
+  border-radius: 0.375rem;
+  padding: 0.6rem 1.25rem;
+  font-weight: 500;
+}
+.btn-primary:hover {
+  background: var(--color-brand-dark);
+}
+.btn-primary:disabled {
+  opacity: 0.5;
+}
